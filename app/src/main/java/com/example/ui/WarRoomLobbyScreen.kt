@@ -364,7 +364,13 @@ fun WarRoomLobbyScreen(
               }
             }
 
-            // 10-Man Squad Composition Preview & Battlefield Map Briefing
+            // AI Army Size Selector (4..24 soldiers per team)
+            AiArmySizePicker(
+              aiCount = selection.aiCountPerTeam,
+              onAiCountChange = viewModel::setAiCountPerTeam
+            )
+
+            // Dynamic Squad Composition Preview & Battlefield Map Briefing
             Surface(
               color = SlateCharcoal.copy(alpha = 0.7f),
               shape = RoundedCornerShape(10.dp),
@@ -374,12 +380,12 @@ fun WarRoomLobbyScreen(
             ) {
               Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                  text = "تشكيلة فرقتك (١٠ جنود تحت أوامرك):",
+                  text = "قوات الميدان (${selection.aiCountPerTeam} ضد ${selection.aiCountPerTeam} جنود AI + دبابات وسفن وطائرات):",
                   style = MaterialTheme.typography.labelLarge,
                   color = BrassAmber
                 )
                 Text(
-                  text = "٢ قناص • ٢ رشاش ثقيل • ٢ رشاش خفيف • ٢ مهندس • ١ حافر خنادق • ١ باني متاريس",
+                  text = "تشكيلة متنوعة: قناص • رشاش ثقيل • رشاش خفيف • مهندس • حافر خنادق • باني متاريس",
                   style = MaterialTheme.typography.bodyMedium,
                   color = WarmSand
                 )
@@ -419,7 +425,7 @@ fun WarRoomLobbyScreen(
               Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(26.dp))
               Spacer(modifier = Modifier.width(8.dp))
               Text(
-                text = "ابدأ المعركة الفردية (${selection.role.arabicLabel})",
+                text = "التالي: خريطة الانتشار (${selection.role.arabicLabel})",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
               )

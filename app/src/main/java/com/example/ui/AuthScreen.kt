@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -25,9 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MilitaryTech
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,11 +36,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +60,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -65,6 +70,10 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.CombatRole
+import com.example.data.MatchMode
+import com.example.data.TeamFaction
+import com.example.ui.theme.AlliedBlue
+import com.example.ui.theme.AxisCrimson
 import com.example.ui.theme.BorderOlive
 import com.example.ui.theme.BrassAmber
 import com.example.ui.theme.MutedKhaki
@@ -84,6 +93,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
+}
 
 @Suppress("DiscouragedApi")
 private fun resolveDefaultWebClientId(context: Context): String? {
@@ -110,8 +126,9 @@ fun attemptAutoSignIn(
     onAuthSuccess()
     return
   }
+  val activity = context.findActivity()
   val clientId = resolveDefaultWebClientId(context)
-  if (clientId == null) {
+  if (activity == null || clientId == null) {
     onUnauthenticated()
     return
   }
@@ -126,7 +143,7 @@ fun attemptAutoSignIn(
 
   scope.launch {
     try {
-      val cred = credentialManager.getCredential(context, request).credential
+      val cred = credentialManager.getCredential(activity, request).credential
       if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
         auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -151,7 +168,7 @@ fun onGoogleSignInClicked(
   val auth = safeFirebaseAuth()
   val clientId = resolveDefaultWebClientId(context)
   if (auth == null || clientId == null) {
-    onAuthError("تسجيل الدخول عبر Google غير مفعّل في نسخة GitHub (ينقصها google-services.json). يمكنك اللعب فوراً بالأسفل عبر «لعب كضيف الآن».")
+    onAuthError("ملف ربط Google غير مضمّن في نسخة GitHub الحالية — أضفه في Secrets أو العب وضع سولو فوراً بالأسفل.")
     return
   }
   val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -161,9 +178,9 @@ fun onGoogleSignInClicked(
 
   scope.launch {
     try {
-      val activity = context as? Activity
+      val activity = context.findActivity()
       if (activity == null) {
-        onAuthError("Activity context required for sign-in")
+        onAuthError("تعذر العثور على نافذة التطبيق لتسجيل الدخول")
         return@launch
       }
       val cred = credentialManager.getCredential(activity, request).credential
@@ -213,13 +230,17 @@ fun signOut(
 fun AuthScreen(
   onAuthSuccess: () -> Unit,
   onPlayGuestOffline: ((CombatRole) -> Unit)? = null,
+  onPlaySoloConfigured: ((TeamFaction, CombatRole, Int) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val credentialManager = remember { CredentialManager.create(context) }
   var isLoading by remember { mutableStateOf(false) }
   var errorMessage by remember { mutableStateOf<String?>(null) }
-  var selectedGuestRole by remember { mutableStateOf(CombatRole.INFANTRY) }
+  var selectedMode by remember { mutableStateOf(MatchMode.SOLO) }
+  var selectedTeam by remember { mutableStateOf(TeamFaction.ALLIES) }
+  var selectedRole by remember { mutableStateOf(CombatRole.INFANTRY) }
+  var aiCountPerTeam by remember { mutableIntStateOf(10) }
 
   LaunchedEffect(Unit) {
     attemptAutoSignIn(
@@ -228,6 +249,25 @@ fun AuthScreen(
       onAuthSuccess = onAuthSuccess,
       onUnauthenticated = {},
       scope = scope
+    )
+  }
+
+  val startGoogleLogin = {
+    errorMessage = null
+    isLoading = true
+    onGoogleSignInClicked(
+      context = context,
+      credentialManager = credentialManager,
+      onAuthSuccess = {
+        isLoading = false
+        onAuthSuccess()
+      },
+      onAuthError = { msg ->
+        isLoading = false
+        errorMessage = msg
+      },
+      scope = scope,
+      onAuthCancelled = { isLoading = false }
     )
   }
 
@@ -248,11 +288,7 @@ fun AuthScreen(
         .fillMaxSize()
         .background(
           Brush.verticalGradient(
-            colors = listOf(
-              Color(0xAA0D120F),
-              Color(0xCC121614),
-              Color(0xF2121614)
-            )
+            colors = listOf(Color(0xAA0D120F), Color(0xCC121614), Color(0xF5121614))
           )
         )
     )
@@ -262,15 +298,15 @@ fun AuthScreen(
         .fillMaxSize()
         .safeDrawingPadding()
         .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 12.dp),
+        .padding(horizontal = 16.dp, vertical = 12.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center
     ) {
       Surface(
-        color = SlateSurface.copy(alpha = 0.92f),
+        color = SlateSurface.copy(alpha = 0.93f),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
-          .widthIn(max = 460.dp)
+          .widthIn(max = 580.dp)
           .fillMaxWidth()
           .border(1.5.dp, BrassAmber.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
       ) {
@@ -278,6 +314,7 @@ fun AuthScreen(
           modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
           horizontalAlignment = Alignment.CenterHorizontally
         ) {
+          // Header with Emblem + Google Link Status
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -287,33 +324,65 @@ fun AuthScreen(
               painter = painterResource(id = R.drawable.ic_frontline_emblem_1796493778485),
               contentDescription = "Frontline 1944 Emblem",
               modifier = Modifier
-                .size(60.dp)
+                .size(56.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .border(1.dp, BrassAmber.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
             )
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "FRONTLINE 1944",
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineSmall,
                 color = BrassAmber,
                 fontWeight = FontWeight.ExtraBold
               )
               Text(
-                text = "حرب عالمية ثانية 3D • بر وبحر وجو",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "القائمة الرئيسية • سولو ومولتي • War Thunder طيران ودبابات",
+                style = MaterialTheme.typography.bodySmall,
                 color = WarmSand
               )
             }
           }
 
-          Spacer(modifier = Modifier.height(10.dp))
+          Spacer(modifier = Modifier.height(12.dp))
 
+          // First-Screen Mode Switcher: SOLO vs MULTIPLAYER
           Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            FeatureChip(icon = Icons.Default.MilitaryTech, text = "سولو + 10v10")
-            FeatureChip(icon = Icons.Default.Shield, text = "خنادق ومتاريس")
+            MatchMode.entries.forEach { mode ->
+              val selected = selectedMode == mode
+              Surface(
+                color = if (selected) BrassAmber else SlateSurfaceElevated,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                  .weight(1f)
+                  .height(48.dp)
+                  .border(1.dp, if (selected) BrassAmber else BorderOlive, RoundedCornerShape(10.dp))
+                  .clickable { selectedMode = mode }
+                  .testTag("menu_mode_${mode.name.lowercase()}")
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.Center
+                ) {
+                  Icon(
+                    imageVector = if (mode == MatchMode.SOLO) Icons.Default.Person else Icons.Default.Groups,
+                    contentDescription = null,
+                    tint = if (selected) SlateCharcoal else WarmSand,
+                    modifier = Modifier.size(18.dp)
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = if (mode == MatchMode.SOLO) "سولو (SOLO)" else "مولتي (MULTI)",
+                    color = if (selected) SlateCharcoal else WarmSand,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                  )
+                }
+              }
+            }
           }
 
           if (errorMessage != null) {
@@ -326,70 +395,40 @@ fun AuthScreen(
             )
           }
 
-          Spacer(modifier = Modifier.height(14.dp))
+          Spacer(modifier = Modifier.height(12.dp))
 
-          Button(
-            onClick = {
-              errorMessage = null
-              isLoading = true
-              onGoogleSignInClicked(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = {
-                  isLoading = false
-                  onAuthSuccess()
-                },
-                onAuthError = { msg ->
-                  isLoading = false
-                  errorMessage = msg
-                },
-                scope = scope,
-                onAuthCancelled = { isLoading = false }
-              )
-            },
-            enabled = !isLoading,
-            colors = ButtonDefaults.buttonColors(
-              containerColor = BrassAmber,
-              contentColor = SlateCharcoal
-            ),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(50.dp)
-              .testTag("google_sign_in_button")
-          ) {
-            if (isLoading) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = SlateCharcoal,
-                strokeWidth = 2.5.dp
-              )
-            } else {
-              Text(
-                text = "Sign in with Google • دخول القيادة",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-              )
+          if (selectedMode == MatchMode.SOLO && (onPlaySoloConfigured != null || onPlayGuestOffline != null)) {
+            // Team Faction Row
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+              TeamFaction.entries.forEach { team ->
+                val isSelected = selectedTeam == team
+                val teamColor = if (team == TeamFaction.ALLIES) AlliedBlue else AxisCrimson
+                Surface(
+                  color = if (isSelected) teamColor.copy(alpha = 0.28f) else SlateSurfaceElevated,
+                  shape = RoundedCornerShape(8.dp),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .border(1.5.dp, if (isSelected) teamColor else BorderOlive, RoundedCornerShape(8.dp))
+                    .clickable { selectedTeam = team }
+                    .testTag("guest_team_${team.name.lowercase()}")
+                ) {
+                  Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Text(team.arabicLabel, color = WarmSand, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                  }
+                }
+              }
             }
-          }
 
-          if (onPlayGuestOffline != null) {
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = BorderOlive.copy(alpha = 0.65f))
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-              text = "تجربة فورية كضيف (سولو أوفلاين ضد البوتات):",
-              style = MaterialTheme.typography.bodySmall,
-              color = MutedKhaki,
-              textAlign = TextAlign.Center
-            )
             Spacer(modifier = Modifier.height(8.dp))
+
+            // Role Selector Row
             Row(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               modifier = Modifier.fillMaxWidth()
             ) {
               CombatRole.entries.forEach { role ->
-                val selected = selectedGuestRole == role
+                val selected = selectedRole == role
                 val shortLabel = when (role) {
                   CombatRole.INFANTRY -> "مشاة"
                   CombatRole.TANK -> "دبابة"
@@ -407,7 +446,7 @@ fun AuthScreen(
                       color = if (selected) BrassAmber else BorderOlive,
                       shape = RoundedCornerShape(8.dp)
                     )
-                    .clickable { selectedGuestRole = role }
+                    .clickable { selectedRole = role }
                     .testTag("guest_role_${role.name.lowercase()}")
                 ) {
                   Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -422,22 +461,84 @@ fun AuthScreen(
                 }
               }
             }
+
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-              onClick = { onPlayGuestOffline(selectedGuestRole) },
+
+            // AI Army Size Selector (4..24 soldiers per team)
+            AiArmySizePicker(
+              aiCount = aiCountPerTeam,
+              onAiCountChange = { aiCountPerTeam = it }
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+              onClick = {
+                if (onPlaySoloConfigured != null) {
+                  onPlaySoloConfigured(selectedTeam, selectedRole, aiCountPerTeam)
+                } else {
+                  onPlayGuestOffline?.invoke(selectedRole)
+                }
+              },
               enabled = !isLoading,
-              border = BorderStroke(1.5.dp, BrassAmber.copy(alpha = 0.8f)),
+              colors = ButtonDefaults.buttonColors(containerColor = BrassAmber, contentColor = SlateCharcoal),
               shape = RoundedCornerShape(12.dp),
               modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .testTag("guest_offline_play_button")
             ) {
-              Icon(Icons.Default.PlayArrow, contentDescription = null, tint = BrassAmber)
+              Icon(Icons.Default.PlayArrow, contentDescription = null)
               Spacer(modifier = Modifier.width(6.dp))
               Text(
-                text = "لعب كضيف الآن (${selectedGuestRole.arabicLabel})",
+                text = "التالي: خريطة الانتشار (${selectedRole.arabicLabel} • ${aiCountPerTeam}v${aiCountPerTeam})",
+                fontWeight = FontWeight.ExtraBold
+              )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = BorderOlive.copy(alpha = 0.6f))
+            Spacer(modifier = Modifier.height(10.dp))
+          } else if (selectedMode == MatchMode.MULTIPLAYER) {
+            Surface(
+              color = SlateSurfaceElevated,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, BrassAmber.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            ) {
+              Text(
+                text = "وضع المولتي بلاير الحي (10 ضد 10) يحفظ تقدمك ويربطك مع اللاعبين عبر حساب Google.",
                 color = WarmSand,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(12.dp)
+              )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+          }
+
+          // Google Sign-In Link Button
+          OutlinedButton(
+            onClick = startGoogleLogin,
+            enabled = !isLoading,
+            border = BorderStroke(1.5.dp, BrassAmber),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("google_sign_in_button")
+          ) {
+            if (isLoading) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = BrassAmber,
+                strokeWidth = 2.5.dp
+              )
+            } else {
+              Text(
+                text = "ربط / تسجيل الدخول بحساب Google",
+                color = BrassAmber,
                 fontWeight = FontWeight.Bold
               )
             }
@@ -449,16 +550,77 @@ fun AuthScreen(
 }
 
 @Composable
-private fun FeatureChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
-  Row(
-    modifier = Modifier
-      .background(SlateCharcoal.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-      .border(1.dp, BrassAmber.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-      .padding(horizontal = 10.dp, vertical = 6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(6.dp)
+fun AiArmySizePicker(
+  aiCount: Int,
+  onAiCountChange: (Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = SlateSurfaceElevated.copy(alpha = 0.85f),
+    shape = RoundedCornerShape(10.dp),
+    modifier = modifier
+      .fillMaxWidth()
+      .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
   ) {
-    Icon(icon, contentDescription = null, tint = BrassAmber, modifier = Modifier.size(16.dp))
-    Text(text = text, style = MaterialTheme.typography.labelSmall, color = WarmSand)
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = "حجم جنود الـ AI (لكل فريق):",
+          color = WarmSand,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Bold
+        )
+        Text(
+          text = "$aiCount ضد $aiCount",
+          color = BrassAmber,
+          fontSize = 13.sp,
+          fontWeight = FontWeight.ExtraBold,
+          modifier = Modifier.testTag("ai_count_value_label")
+        )
+      }
+      Slider(
+        value = aiCount.toFloat(),
+        onValueChange = { onAiCountChange(it.roundToInt().coerceIn(4, 24)) },
+        valueRange = 4f..24f,
+        steps = 19,
+        colors = SliderDefaults.colors(
+          thumbColor = BrassAmber,
+          activeTrackColor = BrassAmber,
+          inactiveTrackColor = BorderOlive
+        ),
+        modifier = Modifier.testTag("ai_count_slider")
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+      ) {
+        listOf(4, 8, 10, 16, 24).forEach { preset ->
+          val active = aiCount == preset
+          Surface(
+            color = if (active) BrassAmber else SlateCharcoal,
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+              .weight(1f)
+              .height(32.dp)
+              .border(1.dp, if (active) BrassAmber else BorderOlive, RoundedCornerShape(6.dp))
+              .clickable { onAiCountChange(preset) }
+              .testTag("ai_preset_$preset")
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = "$preset",
+                color = if (active) SlateCharcoal else WarmSand,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+        }
+      }
+    }
   }
 }

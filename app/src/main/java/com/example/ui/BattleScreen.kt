@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.opengl.GLSurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -23,7 +27,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,7 +48,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,11 +83,18 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarmSand
 
+private tailrec fun Context.findBattleActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findBattleActivity()
+  else -> null
+}
+
 @Composable
 fun BattleScreen(
   viewModel: BattleViewModel,
   onExitToLobby: () -> Unit,
 ) {
+  val context = LocalContext.current
   val hud by viewModel.hud.collectAsStateWithLifecycle()
   val isMuted by viewModel.isMuted.collectAsStateWithLifecycle()
   val controlSettings by viewModel.controlSettings.collectAsStateWithLifecycle()
@@ -89,7 +102,18 @@ fun BattleScreen(
   var ordersDrawerOpen by remember { mutableStateOf(false) }
   var showSettings by remember { mutableStateOf(false) }
   var showHudEditor by remember { mutableStateOf(false) }
+  var currentFps by remember { mutableIntStateOf(60) }
   var glSurfaceRef by remember { mutableStateOf<GLSurfaceView?>(null) }
+
+  // Force Landscape while playing in battle, restore on exit
+  DisposableEffect(Unit) {
+    val activity = context.findBattleActivity()
+    val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    onDispose {
+      activity?.requestedOrientation = prevOrientation
+    }
+  }
 
   BackHandler {
     when {
@@ -112,12 +136,17 @@ fun BattleScreen(
   }
 
   Box(modifier = Modifier.fillMaxSize().background(SlateCharcoal)) {
-    // 1. Live 3D Low-Poly OpenGL ES 3.0 Battlefield
+    // 1. Live 3D OpenGL ES 3.0 Battlefield
     AndroidView(
       factory = { ctx ->
         GLSurfaceView(ctx).apply {
           setEGLContextClientVersion(3)
-          setRenderer(LowPolyRenderer(viewModel.simulation))
+          setRenderer(
+            LowPolyRenderer(
+              simulation = viewModel.simulation,
+              onFpsUpdated = { fps -> currentFps = fps }
+            )
+          )
           renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
           glSurfaceRef = this
         }
@@ -125,7 +154,7 @@ fun BattleScreen(
       modifier = Modifier.fillMaxSize()
     )
 
-    // 2. First-Person Touch-Drag Look Surface
+    // 2. Touch-Drag Look Surface
     Box(
       modifier = Modifier
         .fillMaxSize()
@@ -137,107 +166,137 @@ fun BattleScreen(
         }
     )
 
-    // 3. Crosshair, Scope & Hit Marker Layer
+    // 3. Crosshair, Scope, War Thunder Horizon & Hit Marker Layer
     CrosshairOverlay(hud = hud)
 
-    // 4. Tactical HUD Overlay
+    // 4. Landscape-Optimized Tactical HUD Overlay
     Column(
       modifier = Modifier
         .fillMaxSize()
         .safeDrawingPadding()
         .navigationBarsPadding()
-        .padding(horizontal = 12.dp, vertical = 8.dp),
+        .padding(horizontal = 12.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.SpaceBetween
     ) {
-      // TOP BAR: Tickets, Zones A/B/C, Minimap & Exit
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      // TOP BAR: Top-Left FPS + Squad | Top-Center Tickets/Zones | Top-Right Minimap + Controls
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.Top
         ) {
-          // Score & Zones Bar
+          // TOP LEFT: FPS Counter + Role-Specific HUD + Squad Strip
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.Start) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+              FpsCounterBadge(fps = currentFps)
+              when (hud.playerRole) {
+                CombatRole.TANK -> TankCrewHudPanel(
+                  hud = hud,
+                  onToggleRoofSeat = { viewModel.simulation.toggleTankRoofSeat() },
+                  onToggleRoofAi = { viewModel.simulation.toggleTankRoofAiGunner() }
+                )
+                CombatRole.NAVY -> NavyBridgeHudPanel(hud = hud)
+                else -> {}
+              }
+            }
+            if (hud.squadMembers.isNotEmpty() && hud.playerRole == CombatRole.INFANTRY) {
+              SquadRosterBar(
+                members = hud.squadMembers,
+                modifier = Modifier
+                  .widthIn(max = 280.dp)
+                  .horizontalScroll(rememberScrollState())
+              )
+            }
+          }
+
+          // TOP CENTER: Score & Capture Zones A/B/C
           Surface(
             color = HudTranslucent,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.border(1.dp, BorderOlive, RoundedCornerShape(12.dp))
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
           ) {
             Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
+              horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-              Text("${hud.alliesTickets}", color = AlliedBlue, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+              Text("${hud.alliesTickets}", color = AlliedBlue, fontWeight = FontWeight.Bold, fontSize = 14.sp)
               ZonePill("A", hud.zoneAOwner)
               ZonePill("B", hud.zoneBOwner)
               ZonePill("C", hud.zoneCOwner)
-              Text("${hud.axisTickets}", color = AxisCrimson, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+              Text("${hud.axisTickets}", color = AxisCrimson, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
           }
 
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+          // TOP RIGHT: Minimap & Action Icons
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
             TacticalMinimap(hud = hud)
-            IconButton(
-              onClick = { showSettings = true },
-              modifier = Modifier
-                .size(48.dp)
-                .background(HudTranslucent, RoundedCornerShape(12.dp))
-                .border(1.dp, BorderOlive, RoundedCornerShape(12.dp))
-                .testTag("battle_settings_button")
-            ) {
-              Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Control Settings",
-                tint = BrassAmber
-              )
-            }
-            IconButton(
-              onClick = { viewModel.toggleMute() },
-              modifier = Modifier
-                .size(48.dp)
-                .background(if (isMuted) AxisCrimson.copy(alpha = 0.75f) else HudTranslucent, RoundedCornerShape(12.dp))
-                .border(1.dp, BorderOlive, RoundedCornerShape(12.dp))
-                .testTag("mute_audio_button")
-            ) {
-              Icon(
-                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = if (isMuted) "Unmute Audio" else "Mute Audio",
-                tint = WarmSand
-              )
-            }
-            IconButton(
-              onClick = {
-                viewModel.finalizeBeforeExit()
-                onExitToLobby()
-              },
-              modifier = Modifier
-                .size(48.dp)
-                .background(HudTranslucent, RoundedCornerShape(12.dp))
-                .border(1.dp, BorderOlive, RoundedCornerShape(12.dp))
-                .testTag("exit_battle_button")
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                contentDescription = "Exit Battle",
-                tint = WarmSand
-              )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(
+                  onClick = { showSettings = true },
+                  modifier = Modifier
+                    .size(48.dp)
+                    .background(HudTranslucent, RoundedCornerShape(10.dp))
+                    .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
+                    .testTag("battle_settings_button")
+                ) {
+                  Icon(Icons.Default.Settings, contentDescription = "Control Settings", tint = BrassAmber)
+                }
+                IconButton(
+                  onClick = { viewModel.toggleMute() },
+                  modifier = Modifier
+                    .size(48.dp)
+                    .background(if (isMuted) AxisCrimson.copy(alpha = 0.75f) else HudTranslucent, RoundedCornerShape(10.dp))
+                    .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
+                    .testTag("mute_audio_button")
+                ) {
+                  Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (isMuted) "Unmute Audio" else "Mute Audio",
+                    tint = WarmSand
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    viewModel.finalizeBeforeExit()
+                    onExitToLobby()
+                  },
+                  modifier = Modifier
+                    .size(48.dp)
+                    .background(HudTranslucent, RoundedCornerShape(10.dp))
+                    .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
+                    .testTag("exit_battle_button")
+                ) {
+                  Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Exit Battle", tint = WarmSand)
+                }
+              }
             }
           }
         }
 
-        // 10-Soldier Squad Strip & Trench Indicator
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          SquadRosterBar(
-            members = hud.squadMembers,
-            modifier = Modifier.horizontalScroll(rememberScrollState())
-          )
+        // Dynamic Flag-Raising Zone Capture Progress Banner
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+          FlagCaptureProgressBanner(hud = hud)
         }
 
-        // Order / Remote Commander Notice
+        // Stall Warning / Order Notice / Spy Alert
+        if (hud.playerRole == CombatRole.AIR && hud.airStallWarning && hud.playerAlive) {
+          Surface(
+            color = AxisCrimson.copy(alpha = 0.90f),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+          ) {
+            Text(
+              text = "تحذير: سرعة الطائرة منخفضة (STALL) — ارفع الثروتل أو انخفض قليلاً!",
+              color = WarmSand,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.ExtraBold,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+          }
+        }
+
         val notice = remoteOrderBanner ?: hud.orderNotice.takeIf { it.isNotBlank() }
         if (notice != null) {
           Surface(
@@ -248,13 +307,13 @@ fun BattleScreen(
             Text(
               text = notice,
               color = SlateCharcoal,
-              style = MaterialTheme.typography.bodyMedium,
+              style = MaterialTheme.typography.bodySmall,
               fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
           }
         }
-        // Spy Counter-Intelligence Alert Pill + Crosshair Target Inspection Hint
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -269,11 +328,11 @@ fun BattleScreen(
                 .testTag("spy_alert_badge")
             ) {
               Text(
-                text = "جواسيس متسللين: ${hud.activeSpyCount} | كُشفوا: ${hud.spiesEliminated}",
+                text = "جواسيس: ${hud.activeSpyCount} | كُشفوا: ${hud.spiesEliminated}",
                 color = WarmSand,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
               )
             }
           }
@@ -288,15 +347,14 @@ fun BattleScreen(
               Text(
                 text = hud.inspectedTargetHint,
                 color = BrassAmber,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
               )
             }
           }
         }
 
-        // Sleek single-row Orders Bar under top HUD (never overlaps bottom thumb controls)
         AnimatedVisibility(
           visible = ordersDrawerOpen,
           enter = fadeIn(),
@@ -309,95 +367,46 @@ fun BattleScreen(
               .horizontalScroll(rememberScrollState())
               .padding(top = 2.dp)
           ) {
-            OrderChipButton(
-              label = "هجوم A",
-              active = hud.activeOrder == SquadOrderType.ATTACK_ZONE && hud.activeOrderTargetZone == CaptureZoneId.A,
-              testTagName = "order_attack_a"
-            ) {
+            OrderChipButton("هجوم A", hud.activeOrder == SquadOrderType.ATTACK_ZONE && hud.activeOrderTargetZone == CaptureZoneId.A, "order_attack_a") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.ATTACK_ZONE, CaptureZoneId.A)
             }
-            OrderChipButton(
-              label = "هجوم B",
-              active = hud.activeOrder == SquadOrderType.ATTACK_ZONE && hud.activeOrderTargetZone == CaptureZoneId.B,
-              testTagName = "order_attack_b"
-            ) {
+            OrderChipButton("هجوم B", hud.activeOrder == SquadOrderType.ATTACK_ZONE && hud.activeOrderTargetZone == CaptureZoneId.B, "order_attack_b") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.ATTACK_ZONE, CaptureZoneId.B)
             }
-            OrderChipButton(
-              label = "هجوم C",
-              active = hud.activeOrder == SquadOrderType.ATTACK_ZONE && hud.activeOrderTargetZone == CaptureZoneId.C,
-              testTagName = "order_attack_c"
-            ) {
+            OrderChipButton("هجوم C", hud.activeOrder == SquadOrderType.ATTACK_ZONE && hud.activeOrderTargetZone == CaptureZoneId.C, "order_attack_c") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.ATTACK_ZONE, CaptureZoneId.C)
             }
-            OrderChipButton(
-              label = "دفاع A",
-              active = hud.activeOrder == SquadOrderType.DEFEND_ZONE && hud.activeOrderTargetZone == CaptureZoneId.A,
-              testTagName = "order_defend_a"
-            ) {
+            OrderChipButton("دفاع A", hud.activeOrder == SquadOrderType.DEFEND_ZONE && hud.activeOrderTargetZone == CaptureZoneId.A, "order_defend_a") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.DEFEND_ZONE, CaptureZoneId.A)
             }
-            OrderChipButton(
-              label = "دفاع B",
-              active = hud.activeOrder == SquadOrderType.DEFEND_ZONE && hud.activeOrderTargetZone == CaptureZoneId.B,
-              testTagName = "order_defend_b"
-            ) {
+            OrderChipButton("دفاع B", hud.activeOrder == SquadOrderType.DEFEND_ZONE && hud.activeOrderTargetZone == CaptureZoneId.B, "order_defend_b") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.DEFEND_ZONE, CaptureZoneId.B)
             }
-            OrderChipButton(
-              label = "دفاع C",
-              active = hud.activeOrder == SquadOrderType.DEFEND_ZONE && hud.activeOrderTargetZone == CaptureZoneId.C,
-              testTagName = "order_defend_c"
-            ) {
+            OrderChipButton("دفاع C", hud.activeOrder == SquadOrderType.DEFEND_ZONE && hud.activeOrderTargetZone == CaptureZoneId.C, "order_defend_c") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.DEFEND_ZONE, CaptureZoneId.C)
             }
-            OrderChipButton(
-              label = "هاجم قائد العدو",
-              active = hud.activeOrder == SquadOrderType.ATTACK_ENEMY_COMMANDER,
-              testTagName = "order_attack_commander"
-            ) {
+            OrderChipButton("هاجم قائد العدو", hud.activeOrder == SquadOrderType.ATTACK_ENEMY_COMMANDER, "order_attack_commander") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.ATTACK_ENEMY_COMMANDER)
             }
-            OrderChipButton(
-              label = "احفر خندق",
-              active = hud.activeOrder == SquadOrderType.DIG_TRENCH,
-              testTagName = "order_dig_trench"
-            ) {
+            OrderChipButton("احفر خندق", hud.activeOrder == SquadOrderType.DIG_TRENCH, "order_dig_trench") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.DIG_TRENCH)
             }
-            OrderChipButton(
-              label = "ابني متراس",
-              active = hud.activeOrder == SquadOrderType.BUILD_BARRICADE,
-              testTagName = "order_build_barricade"
-            ) {
+            OrderChipButton("ابني متراس", hud.activeOrder == SquadOrderType.BUILD_BARRICADE, "order_build_barricade") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.BUILD_BARRICADE)
             }
-            OrderChipButton(
-              label = "اتبعني",
-              active = hud.activeOrder == SquadOrderType.FOLLOW_ME,
-              testTagName = "order_follow_me"
-            ) {
+            OrderChipButton("اتبعني", hud.activeOrder == SquadOrderType.FOLLOW_ME, "order_follow_me") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.FOLLOW_ME)
             }
-            OrderChipButton(
-              label = "تغطية",
-              active = hud.activeOrder == SquadOrderType.HOLD_POSITION,
-              testTagName = "order_hold"
-            ) {
+            OrderChipButton("تغطية", hud.activeOrder == SquadOrderType.HOLD_POSITION, "order_hold") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.HOLD_POSITION)
             }
-            OrderChipButton(
-              label = "إصلاح الدبابة",
-              active = hud.activeOrder == SquadOrderType.REPAIR_SUPPORT,
-              testTagName = "order_repair"
-            ) {
+            OrderChipButton("إصلاح الدبابة", hud.activeOrder == SquadOrderType.REPAIR_SUPPORT, "order_repair") {
               viewModel.simulation.issueSquadOrder(SquadOrderType.REPAIR_SUPPORT)
             }
           }
         }
       }
 
-      // MIDDLE: Respawn notice if killed
       if (!hud.playerAlive && !hud.matchOver) {
         Surface(
           color = HudTranslucent,
@@ -415,60 +424,87 @@ fun BattleScreen(
         }
       }
 
-        // Bottom Center: Weapon/HP Pill
-        Column(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-          Surface(
-            color = HudTranslucent,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .widthIn(max = 260.dp)
-              .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
-          ) {
-            Column(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-              horizontalAlignment = Alignment.CenterHorizontally
+      // Bottom Center: Role-Specific Weapon Strip / Co-op Tank Mount + Status Pill
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+      ) {
+        if (hud.playerRole == CombatRole.INFANTRY && hud.playerAlive) {
+          if (hud.canMountTeammateTank || hud.mountedTeammateTank) {
+            Surface(
+              color = if (hud.mountedTeammateTank) AxisCrimson else BrassAmber,
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .border(1.5.dp, SlateCharcoal, RoundedCornerShape(10.dp))
+                .testTag("mount_teammate_tank_button"),
+              onClick = { viewModel.simulation.toggleMountTeammateTank() }
             ) {
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Text(
-                  text = "HP ${hud.playerHp}/${hud.playerMaxHp}",
-                  color = if (hud.playerHp > 40) SuccessGreen else AxisCrimson,
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 13.sp
-                )
-                Text(
-                  text = "قتلى: ${hud.kills}",
-                  color = BrassAmber,
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 12.sp
-                )
-                if (hud.inTrench) {
-                  Text(
-                    text = "داخل خندق (+55% حماية)",
-                    color = SuccessGreen,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                  )
-                }
-              }
               Text(
-                text = hud.activeWeapon.arabicName,
-                color = WarmSand,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1
+                text = if (hud.mountedTeammateTank) "نزول من رشاش الدبابة" else "صعود لرشاش الدبابة (رامي ٢)",
+                color = if (hud.mountedTeammateTank) WarmSand else SlateCharcoal,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+              )
+            }
+          } else {
+            InfantryWeaponStrip(
+              activeIndex = hud.roleWeaponIndex,
+              onSelectWeapon = { viewModel.simulation.selectWeapon(it) }
+            )
+          }
+        }
+
+        Surface(
+          color = HudTranslucent,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .widthIn(max = 340.dp)
+            .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "HP ${hud.playerHp}/${hud.playerMaxHp}",
+              color = if (hud.playerHp > 40) SuccessGreen else AxisCrimson,
+              fontWeight = FontWeight.Bold,
+              fontSize = 12.sp
+            )
+            Text(
+              text = when {
+                hud.playerRole == CombatRole.TANK && hud.tankInRoofSeat -> "رشاش سطح الدبابة .50"
+                hud.mountedTeammateTank -> "رشاش الدبابة المرافق .50"
+                else -> hud.activeWeapon.arabicName
+              },
+              color = WarmSand,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Medium,
+              maxLines = 1
+            )
+            Text(
+              text = "قتلى: ${hud.kills}",
+              color = BrassAmber,
+              fontWeight = FontWeight.Bold,
+              fontSize = 11.sp
+            )
+            if (hud.inTrench) {
+              Text(
+                text = "خندق",
+                color = SuccessGreen,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
               )
             }
           }
         }
       }
+    }
 
-    // 4b. Customizable Finger-Position Touch Controls Layer
+    // 4b. Customizable Touch Controls Layer + War Thunder Air Throttle & Bomb
     if (!hud.matchOver && !showHudEditor) {
       BoxWithConstraints(
         modifier = Modifier
@@ -477,14 +513,72 @@ fun BattleScreen(
           .navigationBarsPadding()
       ) {
         val scale = controlSettings.buttonScale
-        val joySize = 116.dp * scale
-        val fireSize = 76.dp * scale
+        val joySize = 112.dp * scale
+        val fireSize = 74.dp * scale
         val btnSize = (48.dp * scale).coerceAtLeast(48.dp)
 
         fun posX(frac: Float, itemSize: androidx.compose.ui.unit.Dp) =
           (maxWidth * frac - itemSize / 2f).coerceIn(0.dp, maxWidth - itemSize)
         fun posY(frac: Float, itemSize: androidx.compose.ui.unit.Dp) =
-          (maxHeight * frac - itemSize / 2f).coerceIn(64.dp, maxHeight - itemSize)
+          (maxHeight * frac - itemSize / 2f).coerceIn(58.dp, maxHeight - itemSize)
+
+        if (hud.playerRole == CombatRole.AIR) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+              .align(Alignment.CenterStart)
+              .padding(start = 8.dp)
+          ) {
+            AirThrottleSlider(
+              throttle = hud.airThrottle,
+              speedKmh = hud.airSpeedKmh,
+              altitudeM = hud.airAltitudeM,
+              stallWarning = hud.airStallWarning,
+              airborne = hud.airAirborne,
+              gearDown = hud.airGearDown,
+              onThrottleChange = { viewModel.simulation.setAirThrottle(it) },
+            )
+            if (!hud.airAirborne && hud.playerAlive) {
+              Surface(
+                color = SuccessGreen.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                  .height(48.dp)
+                  .border(1.5.dp, SlateCharcoal, RoundedCornerShape(12.dp))
+                  .testTag("air_takeoff_button"),
+                onClick = { viewModel.simulation.triggerTakeoffPullUp() }
+              ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                  Text("إقلاع ✈", color = SlateCharcoal, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                }
+              }
+            }
+          }
+
+          Surface(
+            color = if (hud.airAirborne) BrassAmber.copy(alpha = 0.92f) else HudTranslucent,
+            shape = CircleShape,
+            modifier = Modifier
+              .offset(
+                x = posX(controlSettings.crouchPos.xFrac, btnSize),
+                y = posY(controlSettings.crouchPos.yFrac, btnSize)
+              )
+              .size(btnSize)
+              .border(1.5.dp, if (hud.airAirborne) SlateCharcoal else BorderOlive, CircleShape)
+              .testTag("air_drop_bomb_button"),
+            onClick = { viewModel.simulation.dropAirBomb() }
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = "قنبلة",
+                color = if (hud.airAirborne) SlateCharcoal else MutedKhaki,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold
+              )
+            }
+          }
+        }
 
         VirtualJoystick(
           size = joySize,

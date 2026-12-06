@@ -5,11 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FlightTakeoff
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,15 +35,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CaptureZoneId
+import com.example.data.CombatRole
 import com.example.data.TeamFaction
 import com.example.engine.HudSnapshot
 import com.example.engine.SquadMemberHud
@@ -54,7 +62,357 @@ import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarmSand
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
+
+@Composable
+fun FpsCounterBadge(
+  fps: Int,
+  modifier: Modifier = Modifier,
+) {
+  val fpsColor = when {
+    fps >= 50 -> SuccessGreen
+    fps >= 30 -> BrassAmber
+    else -> AxisCrimson
+  }
+  Surface(
+    color = HudTranslucent,
+    shape = RoundedCornerShape(8.dp),
+    modifier = modifier
+      .border(1.dp, fpsColor.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+      .testTag("fps_counter_badge")
+  ) {
+    Text(
+      text = "FPS $fps",
+      color = fpsColor,
+      fontSize = 12.sp,
+      fontWeight = FontWeight.ExtraBold,
+      modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+    )
+  }
+}
+
+@Composable
+fun AirThrottleSlider(
+  throttle: Float,
+  speedKmh: Int,
+  altitudeM: Int,
+  stallWarning: Boolean,
+  airborne: Boolean,
+  gearDown: Boolean,
+  onThrottleChange: (Float) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val pct = (throttle * 100f).roundToInt()
+  val isWep = throttle > 0.98f
+  Surface(
+    color = HudTranslucent,
+    shape = RoundedCornerShape(12.dp),
+    modifier = modifier
+      .width(74.dp)
+      .border(1.dp, if (stallWarning) AxisCrimson else BrassAmber.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+      .testTag("air_throttle_slider")
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+      Text(
+        text = if (airborne) "جوي" else "على المدرج",
+        color = if (airborne) SuccessGreen else BrassAmber,
+        fontSize = 9.sp,
+        fontWeight = FontWeight.ExtraBold
+      )
+      Text(
+        text = if (isWep) "WEP" else "THR $pct%",
+        color = if (isWep) AxisCrimson else BrassAmber,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.ExtraBold
+      )
+      Box(
+        modifier = Modifier
+          .width(26.dp)
+          .height(98.dp)
+          .clip(RoundedCornerShape(8.dp))
+          .background(SlateCharcoal)
+          .border(1.dp, BorderOlive, RoundedCornerShape(8.dp))
+          .pointerInput(Unit) {
+            detectVerticalDragGestures { change, dragAmount ->
+              change.consume()
+              val next = (throttle - dragAmount / 180f).coerceIn(0f, 1.10f)
+              onThrottleChange(next)
+            }
+          },
+        contentAlignment = Alignment.BottomCenter
+      ) {
+        val fillFrac = (throttle / 1.10f).coerceIn(0.03f, 1f)
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(fillFrac)
+            .background(
+              when {
+                isWep -> AxisCrimson
+                throttle > 0.7f -> BrassAmber
+                else -> SuccessGreen
+              }
+            )
+        )
+      }
+      Text(text = "$speedKmh km/h", color = if (stallWarning) AxisCrimson else WarmSand, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+      Text(text = "ALT ${altitudeM}m", color = MutedKhaki, fontSize = 9.sp)
+      Text(
+        text = if (gearDown) "GEAR DN" else "GEAR UP",
+        color = if (gearDown) BrassAmber else MutedKhaki,
+        fontSize = 8.sp,
+        fontWeight = FontWeight.Bold
+      )
+    }
+  }
+}
+
+@Composable
+fun TankCrewHudPanel(
+  hud: HudSnapshot,
+  onToggleRoofSeat: () -> Unit,
+  onToggleRoofAi: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = HudTranslucent,
+    shape = RoundedCornerShape(10.dp),
+    modifier = modifier
+      .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
+      .testTag("tank_telemetry_badge")
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      // Hull vs Turret vs Roof MG Compass Diagram
+      Canvas(modifier = Modifier.size(36.dp)) {
+        val c = center
+        drawCircle(color = BrassAmber.copy(alpha = 0.25f), radius = size.minDimension * 0.48f, style = Stroke(width = 1.5f))
+        rotate(degrees = hud.tankHullYaw, pivot = c) {
+          drawRect(
+            color = MutedKhaki.copy(alpha = 0.85f),
+            topLeft = Offset(c.x - 6.dp.toPx(), c.y - 9.dp.toPx()),
+            size = Size(12.dp.toPx(), 18.dp.toPx()),
+            style = Stroke(width = 1.8f)
+          )
+        }
+        rotate(degrees = hud.tankTurretYaw, pivot = c) {
+          drawLine(color = BrassAmber, start = c, end = Offset(c.x, c.y - 14.dp.toPx()), strokeWidth = 2.6f)
+        }
+        rotate(degrees = hud.tankRoofYaw, pivot = c) {
+          drawLine(
+            color = if (hud.tankRoofAiManned || hud.tankInRoofSeat) SuccessGreen else WarmSand,
+            start = c,
+            end = Offset(c.x, c.y - 11.dp.toPx()),
+            strokeWidth = 1.6f
+          )
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "G:${hud.tankGearLabel}",
+            color = BrassAmber,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold
+          )
+          Text(text = "${hud.tankSpeedKmh} km/h", color = WarmSand, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+          Text(
+            text = if (hud.tankReloadProgress >= 0.99f) "جاهز" else "تلقيم",
+            color = if (hud.tankReloadProgress >= 0.99f) SuccessGreen else BrassAmber,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+          )
+        }
+        Box(
+          modifier = Modifier
+            .width(104.dp)
+            .height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(SlateCharcoal)
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth(hud.tankReloadProgress)
+              .height(4.dp)
+              .background(if (hud.tankReloadProgress >= 0.99f) SuccessGreen else BrassAmber)
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          Surface(
+            color = if (hud.tankRoofAiManned) SuccessGreen else SlateCharcoal,
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+              .height(28.dp)
+              .border(1.dp, if (hud.tankRoofAiManned) SuccessGreen else BorderOlive, RoundedCornerShape(6.dp))
+              .clickable(onClick = onToggleRoofAi)
+              .testTag("tank_roof_ai_button")
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+              Text(
+                text = if (hud.tankRoofAiManned) "رامي AI ✓" else "رامي AI",
+                color = if (hud.tankRoofAiManned) SlateCharcoal else WarmSand,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+          Surface(
+            color = if (hud.tankInRoofSeat) BrassAmber else SlateCharcoal,
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+              .height(28.dp)
+              .border(1.dp, BrassAmber.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+              .clickable(onClick = onToggleRoofSeat)
+              .testTag("tank_roof_seat_button")
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+              Text(
+                text = if (hud.tankInRoofSeat) "المدفع الرئيسي" else "الرشاش العلوي",
+                color = if (hud.tankInRoofSeat) SlateCharcoal else BrassAmber,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun NavyBridgeHudPanel(
+  hud: HudSnapshot,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = HudTranslucent,
+    shape = RoundedCornerShape(10.dp),
+    modifier = modifier
+      .border(1.dp, Color(0xFF4BA3E3), RoundedCornerShape(10.dp))
+      .testTag("navy_bridge_panel")
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      Text("جسر المدمرة البحرية", color = Color(0xFF70C5FF), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = hud.activeWeapon.arabicName, color = WarmSand, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(
+          text = if (hud.tankReloadProgress >= 0.99f) "البطارية جاهزة" else "تذخير...",
+          color = if (hud.tankReloadProgress >= 0.99f) SuccessGreen else BrassAmber,
+          fontSize = 10.sp,
+          fontWeight = FontWeight.Bold
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun FlagCaptureProgressBanner(
+  hud: HudSnapshot,
+  modifier: Modifier = Modifier,
+) {
+  if (hud.activeCaptureZoneName.isBlank()) return
+  val barColor = when (hud.activeCaptureColorTeam) {
+    "ALLIES" -> AlliedBlue
+    "AXIS" -> AxisCrimson
+    else -> WarmSand
+  }
+  val ownerText = when (hud.activeCaptureColorTeam) {
+    "ALLIES" -> "علم الحلفاء يرتفع"
+    "AXIS" -> "علم المحور يرتفع"
+    else -> "إنزال علم الخصم..."
+  }
+  Surface(
+    color = HudTranslucent,
+    shape = RoundedCornerShape(10.dp),
+    modifier = modifier
+      .border(1.5.dp, barColor, RoundedCornerShape(10.dp))
+      .testTag("flag_capture_banner")
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = "${hud.activeCaptureZoneName} — $ownerText",
+          color = WarmSand,
+          fontSize = 11.sp,
+          fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+          text = "${hud.activeCaptureProgressAbs}%",
+          color = barColor,
+          fontSize = 11.sp,
+          fontWeight = FontWeight.ExtraBold
+        )
+      }
+      Box(
+        modifier = Modifier
+          .width(190.dp)
+          .height(6.dp)
+          .clip(RoundedCornerShape(3.dp))
+          .background(SlateCharcoal)
+      ) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth((hud.activeCaptureProgressAbs / 100f).coerceIn(0.04f, 1f))
+            .height(6.dp)
+            .background(barColor)
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun InfantryWeaponStrip(
+  activeIndex: Int,
+  onSelectWeapon: (Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val labels = listOf("SMG", "قنص", "HMG", "صاروخ", "حفر", "متراس")
+  Row(
+    modifier = modifier
+      .background(HudTranslucent, RoundedCornerShape(10.dp))
+      .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
+      .padding(horizontal = 6.dp, vertical = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp)
+  ) {
+    labels.forEachIndexed { idx, label ->
+      val active = idx == activeIndex
+      Surface(
+        color = if (active) BrassAmber else SlateCharcoal,
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+          .height(32.dp)
+          .border(1.dp, if (active) BrassAmber else BorderOlive, RoundedCornerShape(6.dp))
+          .clickable { onSelectWeapon(idx) }
+          .testTag("infantry_weapon_$idx")
+      ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+          Text(
+            text = label,
+            color = if (active) SlateCharcoal else WarmSand,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+    }
+  }
+}
 
 @Composable
 fun VirtualJoystick(
@@ -114,25 +472,23 @@ fun TacticalMinimap(
 ) {
   Canvas(
     modifier = modifier
-      .size(98.dp)
-      .clip(RoundedCornerShape(12.dp))
+      .size(86.dp)
+      .clip(RoundedCornerShape(10.dp))
       .background(Color(0xD6121A16))
-      .border(1.5.dp, BrassAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+      .border(1.5.dp, BrassAmber.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
   ) {
     val w = size.width
     val h = size.height
     fun mapX(wx: Float): Float = ((90f - wx) / 180f).coerceIn(0.03f, 0.97f) * w
     fun mapZ(wz: Float): Float = ((90f - wz) / 180f).coerceIn(0.03f, 0.97f) * h
 
-    // Sea zone bottom band (Z < -12)
     val seaTop = mapZ(-12f)
     drawRect(
       color = Color(0xFF1A4B7C),
       topLeft = Offset(0f, seaTop),
-      size = androidx.compose.ui.geometry.Size(w, h - seaTop)
+      size = Size(w, h - seaTop)
     )
 
-    // Capture Zones A, B, C
     listOf(
       Triple(CaptureZoneId.A, hud.zoneAOwner, "A"),
       Triple(CaptureZoneId.B, hud.zoneBOwner, "B"),
@@ -145,13 +501,12 @@ fun TacticalMinimap(
       }
       drawCircle(
         color = col.copy(alpha = 0.45f),
-        radius = 8.dp.toPx(),
+        radius = 7.dp.toPx(),
         center = Offset(mapX(zone.worldX), mapZ(zone.worldZ)),
         style = Stroke(width = 2.dp.toPx())
       )
     }
 
-    // Blips
     for (b in hud.minimapBlips) {
       val bx = mapX(b.x)
       val bz = mapZ(b.z)
@@ -163,8 +518,8 @@ fun TacticalMinimap(
           drawLine(color = BrassAmber, start = Offset(bx, bz), end = tip, strokeWidth = 3f)
           drawCircle(color = BrassAmber, radius = 4.dp.toPx(), center = Offset(bx, bz))
         }
-        "TANK" -> drawRect(color = col, topLeft = Offset(bx - 4f, bz - 4f), size = androidx.compose.ui.geometry.Size(8f, 8f))
-        "SHIP" -> drawRect(color = Color.Cyan, topLeft = Offset(bx - 6f, bz - 3f), size = androidx.compose.ui.geometry.Size(12f, 6f))
+        "TANK" -> drawRect(color = col, topLeft = Offset(bx - 4f, bz - 4f), size = Size(8f, 8f))
+        "SHIP" -> drawRect(color = Color.Cyan, topLeft = Offset(bx - 6f, bz - 3f), size = Size(12f, 6f))
         "COMMANDER" -> {
           val path = Path().apply {
             moveTo(bx, bz - 6f)
@@ -185,7 +540,7 @@ fun TacticalMinimap(
           }
           drawPath(path, color = Color.Yellow)
         }
-        else -> drawCircle(color = if (b.kind == "SQUAD") SuccessGreen else col, radius = 2.2.dp.toPx(), center = Offset(bx, bz))
+        else -> drawCircle(color = if (b.kind == "SQUAD") SuccessGreen else col, radius = 2.dp.toPx(), center = Offset(bx, bz))
       }
     }
   }
@@ -197,13 +552,26 @@ fun CrosshairOverlay(hud: HudSnapshot) {
     val cx = size.width * 0.5f
     val cy = size.height * 0.5f
 
-    // Damage red vignette
     if (hud.damageFlashAlpha > 0.01f) {
       drawRect(color = Color.Red.copy(alpha = hud.damageFlashAlpha * 0.35f))
     }
 
-    if (hud.isScoped) {
-      // Sniper / Binocular tactical reticle
+    if (hud.playerRole == CombatRole.AIR) {
+      // War Thunder gunsight circle + banked artificial horizon wings
+      drawCircle(
+        color = BrassAmber.copy(alpha = 0.55f),
+        radius = 24.dp.toPx(),
+        center = Offset(cx, cy),
+        style = Stroke(width = 2f)
+      )
+      drawCircle(color = BrassAmber, radius = 2.5.dp.toPx(), center = Offset(cx, cy))
+      rotate(degrees = -hud.airRollDeg, pivot = Offset(cx, cy)) {
+        val wing = 48.dp.toPx()
+        val inner = 26.dp.toPx()
+        drawLine(SuccessGreen.copy(alpha = 0.7f), Offset(cx - wing, cy), Offset(cx - inner, cy), strokeWidth = 2.5f)
+        drawLine(SuccessGreen.copy(alpha = 0.7f), Offset(cx + inner, cy), Offset(cx + wing, cy), strokeWidth = 2.5f)
+      }
+    } else if (hud.isScoped) {
       drawCircle(color = Color.Black.copy(alpha = 0.72f), radius = size.minDimension * 0.48f, style = Stroke(width = size.minDimension * 0.25f))
       drawLine(color = BrassAmber, start = Offset(cx - 80f, cy), end = Offset(cx + 80f, cy), strokeWidth = 2f)
       drawLine(color = BrassAmber, start = Offset(cx, cy - 80f), end = Offset(cx, cy + 80f), strokeWidth = 2f)
@@ -217,7 +585,6 @@ fun CrosshairOverlay(hud: HudSnapshot) {
       drawLine(col, Offset(cx, cy + gap), Offset(cx, cy + gap + len), strokeWidth = 2.2f)
     }
 
-    // Hit marker X
     if (hud.hitMarkerAlpha > 0.01f) {
       val hmCol = BrassAmber.copy(alpha = hud.hitMarkerAlpha)
       val d1 = 8.dp.toPx()
@@ -236,12 +603,12 @@ fun SquadRosterBar(members: List<SquadMemberHud>, modifier: Modifier = Modifier)
     modifier = modifier
       .background(HudTranslucent, RoundedCornerShape(10.dp))
       .border(1.dp, BorderOlive, RoundedCornerShape(10.dp))
-      .padding(horizontal = 8.dp, vertical = 5.dp),
+      .padding(horizontal = 8.dp, vertical = 4.dp),
     horizontalArrangement = Arrangement.spacedBy(4.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
     Text(
-      text = "فرقتي (10):",
+      text = "فرقتي (${members.size}):",
       style = MaterialTheme.typography.labelSmall,
       color = BrassAmber,
       fontSize = 10.sp
@@ -251,7 +618,7 @@ fun SquadRosterBar(members: List<SquadMemberHud>, modifier: Modifier = Modifier)
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-          .width(28.dp)
+          .width(26.dp)
           .background(
             if (m.alive) SlateCharcoal.copy(alpha = 0.85f) else AxisCrimson.copy(alpha = 0.3f),
             RoundedCornerShape(4.dp)
@@ -291,13 +658,13 @@ fun ZonePill(label: String, owner: String) {
   }
   Box(
     modifier = Modifier
-      .size(28.dp)
+      .size(24.dp)
       .clip(RoundedCornerShape(6.dp))
       .background(bg)
       .border(1.dp, BrassAmber.copy(alpha = 0.7f), RoundedCornerShape(6.dp)),
     contentAlignment = Alignment.Center
   ) {
-    Text(text = label, color = WarmSand, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+    Text(text = label, color = WarmSand, fontWeight = FontWeight.Bold, fontSize = 11.sp)
   }
 }
 

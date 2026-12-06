@@ -3,6 +3,7 @@ package com.example.engine
 import com.example.data.CaptureZoneId
 import com.example.data.CombatRole
 import com.example.data.ControlSettings
+import com.example.data.DeploymentSpawnPoint
 import com.example.data.Fortification
 import com.example.data.GyroMode
 import com.example.data.MatchParticipant
@@ -12,6 +13,7 @@ import com.example.data.SpyTrait
 import com.example.data.TeamFaction
 import com.example.data.WeaponType
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -24,6 +26,10 @@ class BattleSimulation(
   val playerTeam: TeamFaction,
   val playerRole: CombatRole,
   val isHost: Boolean = true,
+  val aiCountPerTeam: Int = 10,
+  private val initialSpawnX: Float? = null,
+  private val initialSpawnZ: Float? = null,
+  private val initialSpawnYaw: Float? = null,
   private val onFortificationCreated: (fortType: String, gridX: Int, gridZ: Int, yaw: Float) -> Unit = { _, _, _, _ -> },
   private val onTacticalOrderIssued: (SquadOrderType, CaptureZoneId, Float, Float) -> Unit = { _, _, _, _ -> },
   private val onSoundEffect: (BattleSoundEffect, Float) -> Unit = { _, _ -> },
@@ -37,7 +43,9 @@ class BattleSimulation(
   val barricades = CopyOnWriteArrayList<BarricadeEntity>()
   val projectiles = CopyOnWriteArrayList<ProjectileEntity>()
   val explosions = CopyOnWriteArrayList<ExplosionEntity>()
+  val particles = CopyOnWriteArrayList<ParticleEntity>()
   val remotePlayers = CopyOnWriteArrayList<RemotePlayerEntity>()
+  val vehicleState = PlayerVehicleState(playerTeam)
 
   val captureZones = listOf(
     CaptureZoneState(CaptureZoneId.A),
@@ -54,11 +62,13 @@ class BattleSimulation(
   var playerAlive = true
   var playerRespawnTimer = 0f
   var playerFireCooldown = 0f
+  var playerBombCooldown = 0f
   var crouching = false
   var isScoped = false
   var recoilOffset = 0f
   var walkCycle = 0f
   var elapsedTime = 0f
+  var playerMuzzleFlashTimer = 0f
 
   // Input controls mutated from Compose UI thread
   @Volatile var inputMoveX = 0f
@@ -111,6 +121,9 @@ class BattleSimulation(
   private var ticketBleedTimer = 0f
 
   private val appliedFortIds = HashSet<String>()
+  var mountedTankId: String? = null
+    private set
+
   @Volatile
   var hudSnapshot = HudSnapshot()
     private set
@@ -129,37 +142,28 @@ class BattleSimulation(
   }
 
   private fun spawnPlayerAtBase() {
-    val isAllies = playerTeam == TeamFaction.ALLIES
+    val defaultSpawn = DeploymentSpawnPoint.optionsFor(playerTeam, playerRole).first()
+    val sx = initialSpawnX ?: defaultSpawn.worldX
+    val sz = initialSpawnZ ?: defaultSpawn.worldZ
+    val syaw = initialSpawnYaw ?: defaultSpawn.initialYaw
+
     playerPos = when (playerRole) {
-      CombatRole.INFANTRY -> {
-        val z = if (isAllies) 8f else 62f
-        val x = if (isAllies) -6f else 6f
-        Vec3(x, terrain.getHeightAt(x, z), z)
-      }
-      CombatRole.TANK -> {
-        val z = if (isAllies) 12f else 64f
-        val x = if (isAllies) -16f else 16f
-        Vec3(x, terrain.getBaseHeightAt(x, z), z)
-      }
-      CombatRole.NAVY -> {
-        val z = if (isAllies) -32f else -62f
-        val x = if (isAllies) -24f else 24f
-        Vec3(x, 0f, z)
-      }
-      CombatRole.AIR -> {
-        val z = if (isAllies) -40f else 75f
-        Vec3(0f, 34f, z)
-      }
+      CombatRole.INFANTRY -> Vec3(sx, terrain.getHeightAt(sx, sz), sz)
+      CombatRole.TANK -> Vec3(sx, terrain.getBaseHeightAt(sx, sz), sz)
+      CombatRole.NAVY -> Vec3(sx, 0f, sz)
+      CombatRole.AIR -> Vec3(sx, max(0f, terrain.getBaseHeightAt(sx, sz)) + 0.58f, sz)
     }
-    playerYaw = if (isAllies) 0f else 180f
-    playerPitch = if (playerRole == CombatRole.AIR) -6f else 0f
+    playerYaw = syaw
+    playerPitch = 0f
+    vehicleState.reset(playerTeam, spawnYaw = syaw)
+    mountedTankId = null
     playerMaxHp = maxHpForRole(playerRole)
     playerHp = playerMaxHp
     playerAlive = true
   }
 
   private fun spawnCombinedArmsWorld() {
-    // 1. Player's 10-Soldier Squad (2 Snipers, 2 HMG, 2 LMG, 2 Engineers, 1 Digger, 1 Builder)
+    val perTeamCount = aiCountPerTeam.coerceIn(4, 24)
     val squadClasses = listOf(
       SquadSoldierClass.SNIPER,
       SquadSoldierClass.SNIPER,
@@ -172,38 +176,44 @@ class BattleSimulation(
       SquadSoldierClass.TRENCH_DIGGER,
       SquadSoldierClass.BARRICADE_BUILDER,
     )
+
+    // 1. Friendly AI Soldiers (configurable count per team)
     val baseZ = if (playerTeam == TeamFaction.ALLIES) 10f else 60f
-    squadClasses.forEachIndexed { idx, sClass ->
-      val col = (idx % 5) - 2
-      val row = idx / 5
-      val ox = col * 3.2f
+    for (idx in 0 until perTeamCount) {
+      val sClass = squadClasses[idx % squadClasses.size]
+      val col = (idx % 6) - 2
+      val row = idx / 6
+      val ox = col * 3.1f + (if (idx >= 10) (idx % 3 - 1) * 1.4f else 0f)
       val oz = if (playerTeam == TeamFaction.ALLIES) row * -2.8f else row * 2.8f
-      val sx = ox
-      val sz = baseZ + oz
+      val sx = ox.coerceIn(-76f, 76f)
+      val sz = (baseZ + oz).coerceIn(2f, 78f)
       soldiers.add(
         SoldierEntity(
           id = "p_sq_$idx",
           team = playerTeam,
           soldierClass = sClass,
-          isPlayerSquad = true,
+          isPlayerSquad = idx < 10,
           pos = Vec3(sx, terrain.getHeightAt(sx, sz), sz),
           yaw = if (playerTeam == TeamFaction.ALLIES) 0f else 180f,
           maxHp = if (sClass == SquadSoldierClass.HEAVY_MG) 130 else 100,
           hp = if (sClass == SquadSoldierClass.HEAVY_MG) 130 else 100,
+          activeOrder = if (idx < 10) SquadOrderType.FOLLOW_ME else SquadOrderType.ATTACK_ZONE,
+          orderTarget = Vec3(CaptureZoneId.entries[1 + (idx % 3)].worldX, 0f, CaptureZoneId.entries[1 + (idx % 3)].worldZ),
           formationOffset = Vec3(ox, 0f, oz),
         )
       )
     }
 
-    // 2. Enemy 10-Soldier Squad
+    // 2. Enemy AI Soldiers (same configurable count per team)
     val enemyTeam = playerTeam.opposite()
     val enemyZ = if (enemyTeam == TeamFaction.ALLIES) 10f else 60f
-    squadClasses.forEachIndexed { idx, sClass ->
-      val col = (idx % 5) - 2
-      val row = idx / 5
-      val ox = col * 3.8f
-      val sx = ox + (if (idx % 2 == 0) 6f else -6f)
-      val sz = enemyZ + row * 3f
+    for (idx in 0 until perTeamCount) {
+      val sClass = squadClasses[idx % squadClasses.size]
+      val col = (idx % 6) - 2
+      val row = idx / 6
+      val ox = col * 3.6f
+      val sx = (ox + (if (idx % 2 == 0) 6f else -6f)).coerceIn(-76f, 76f)
+      val sz = (enemyZ + row * 3f).coerceIn(2f, 78f)
       val targetZone = CaptureZoneId.entries[1 + (idx % 3)]
       soldiers.add(
         SoldierEntity(
@@ -241,23 +251,31 @@ class BattleSimulation(
     // 2c. Infiltrating Enemy Spy disguised among friendly forces
     spawnDisguisedSpy(initial = true)
 
-    // 3. Tanks (2 Allied, 2 Axis)
+    // 3. Tanks (scaled with army size)
     tanks.add(TankEntity("tank_allies_1", TeamFaction.ALLIES, Vec3(-22f, terrain.getBaseHeightAt(-22f, 14f), 14f), 0f, 0f))
     tanks.add(TankEntity("tank_allies_2", TeamFaction.ALLIES, Vec3(20f, terrain.getBaseHeightAt(20f, 16f), 16f), 0f, 0f))
     tanks.add(TankEntity("tank_axis_1", TeamFaction.AXIS, Vec3(-18f, terrain.getBaseHeightAt(-18f, 58f), 58f), 180f, 180f))
     tanks.add(TankEntity("tank_axis_2", TeamFaction.AXIS, Vec3(24f, terrain.getBaseHeightAt(24f, 60f), 60f), 180f, 180f))
+    if (perTeamCount >= 14) {
+      tanks.add(TankEntity("tank_allies_3", TeamFaction.ALLIES, Vec3(2f, terrain.getBaseHeightAt(2f, 12f), 12f), 0f, 0f))
+      tanks.add(TankEntity("tank_axis_3", TeamFaction.AXIS, Vec3(-2f, terrain.getBaseHeightAt(-2f, 62f), 62f), 180f, 180f))
+    }
 
-    // 4. Naval Warships (2 Allied offshore destroyers, 2 Axis destroyers)
+    // 4. Naval Warships
     ships.add(ShipEntity("ship_allies_1", TeamFaction.ALLIES, Vec3(-34f, 0f, -28f), 90f, patrolDir = 1f))
     ships.add(ShipEntity("ship_allies_2", TeamFaction.ALLIES, Vec3(26f, 0f, -38f), -90f, patrolDir = -1f))
     ships.add(ShipEntity("ship_axis_1", TeamFaction.AXIS, Vec3(-28f, 0f, -60f), 90f, patrolDir = 1f))
     ships.add(ShipEntity("ship_axis_2", TeamFaction.AXIS, Vec3(32f, 0f, -52f), -90f, patrolDir = -1f))
 
-    // 5. Fighter-Bombers (2 Allied, 2 Axis)
+    // 5. Fighter-Bombers
     planes.add(PlaneEntity("plane_allies_1", TeamFaction.ALLIES, Vec3(-30f, 34f, -20f), 20f, orbitPhase = 0f))
     planes.add(PlaneEntity("plane_allies_2", TeamFaction.ALLIES, Vec3(25f, 38f, 10f), -20f, orbitPhase = 2.2f))
     planes.add(PlaneEntity("plane_axis_1", TeamFaction.AXIS, Vec3(15f, 36f, 55f), 180f, orbitPhase = 1.1f))
     planes.add(PlaneEntity("plane_axis_2", TeamFaction.AXIS, Vec3(-25f, 40f, 40f), 160f, orbitPhase = 3.8f))
+    if (perTeamCount >= 16) {
+      planes.add(PlaneEntity("plane_allies_3", TeamFaction.ALLIES, Vec3(0f, 42f, -30f), 0f, orbitPhase = 4.6f))
+      planes.add(PlaneEntity("plane_axis_3", TeamFaction.AXIS, Vec3(8f, 44f, 64f), 180f, orbitPhase = 5.4f))
+    }
 
     // 6. Initial Coastal Barricades near Zone B
     barricades.add(BarricadeEntity("init_bar_1", TeamFaction.AXIS, -6f, 31f, 0f))
@@ -292,19 +310,155 @@ class BattleSimulation(
     )
   }
 
-  fun cameraPosition(): Vec3 {
-    return when (playerRole) {
-      CombatRole.INFANTRY -> {
-        val eyeH = if (crouching || terrain.isTrenchAtWorld(playerPos.x, playerPos.z)) 1.05f else 1.65f
-        Vec3(playerPos.x, playerPos.y + eyeH, playerPos.z)
+  fun cameraView(): Pair<Vec3, Vec3> =
+    computeCameraView(playerRole, isScoped, crouching, playerPos, playerYaw, playerPitch, vehicleState, terrain)
+
+  fun cameraPosition(): Vec3 = cameraView().first
+
+  fun currentFov(): Float = when {
+    isScoped -> activeWeapon.zoomFov
+    playerRole == CombatRole.AIR -> 64f + (vehicleState.airThrottle - 0.6f).coerceAtLeast(0f) * 18f
+    playerRole == CombatRole.TANK -> 64f
+    else -> 68f
+  }
+
+  fun setAirThrottle(value: Float) {
+    vehicleState.airThrottle = value.coerceIn(0f, 1.10f)
+  }
+
+  fun triggerTakeoffPullUp() {
+    if (!playerAlive || playerRole != CombatRole.AIR) return
+    if (!vehicleState.airAirborne) {
+      if (vehicleState.airThrottle < 0.92f) {
+        vehicleState.airThrottle = 1.0f
       }
-      CombatRole.TANK -> Vec3(playerPos.x, playerPos.y + 2.35f, playerPos.z)
-      CombatRole.NAVY -> Vec3(playerPos.x, 4.4f, playerPos.z)
-      CombatRole.AIR -> playerPos
+      playerPitch = 14f
+      orderNotice = "دفع المحرك للإقلاع من المدرج..."
+      orderNoticeTimer = 2.0f
     }
   }
 
-  fun currentFov(): Float = if (isScoped) activeWeapon.zoomFov else 66f
+  fun dropAirBomb() {
+    if (!playerAlive || playerRole != CombatRole.AIR || playerBombCooldown > 0f) return
+    if (!vehicleState.airAirborne && playerPos.y < 4f) {
+      orderNotice = "أقلع بالطائرة من المدرج أولاً قبل إسقاط القنابل!"
+      orderNoticeTimer = 2.2f
+      return
+    }
+    playerBombCooldown = WeaponType.AIR_BOMB.fireIntervalSec
+    val forward = forwardFromYawPitch(playerYaw, playerPitch)
+    projectiles.add(
+      ProjectileEntity(
+        team = playerTeam,
+        fromPlayer = true,
+        pos = playerPos - Vec3(0f, 1.2f, 0f),
+        vel = Vec3(forward.x * vehicleState.airSpeed * 0.72f, -8f, forward.z * vehicleState.airSpeed * 0.72f),
+        damage = WeaponType.AIR_BOMB.damage,
+        explosiveRadius = WeaponType.AIR_BOMB.explosiveRadius,
+        gravity = 18f,
+        life = 4.5f,
+      )
+    )
+    onSoundEffect(BattleSoundEffect.CANNON_BOOM, 0.75f)
+  }
+
+  fun selectWeapon(index: Int) {
+    weaponIndex = index.coerceIn(0, roleWeapons.size - 1)
+    isScoped = false
+    hudSnapshot = hudSnapshot.copy(
+      activeWeapon = activeWeapon,
+      roleWeaponIndex = weaponIndex % roleWeapons.size,
+      isScoped = false,
+    )
+  }
+
+  fun toggleTankRoofSeat() {
+    if (!playerAlive || playerRole != CombatRole.TANK) return
+    vehicleState.tankInRoofSeat = !vehicleState.tankInRoofSeat
+    isScoped = false
+    if (vehicleState.tankInRoofSeat) {
+      playerYaw = vehicleState.tankRoofYaw
+      orderNotice = "انتقلت إلى مقعد الرامي الثاني (الرشاش العلوي .50)"
+    } else {
+      playerYaw = vehicleState.tankTurretYaw
+      orderNotice = "عدت إلى مقعد المدفع الرئيسي للدبابة"
+    }
+    orderNoticeTimer = 2.5f
+    hudSnapshot = hudSnapshot.copy(
+      tankInRoofSeat = vehicleState.tankInRoofSeat,
+      isScoped = false,
+      orderNotice = orderNotice,
+    )
+  }
+
+  fun toggleTankRoofAiGunner() {
+    if (!playerAlive || playerRole != CombatRole.TANK) return
+    vehicleState.tankRoofAiManned = !vehicleState.tankRoofAiManned
+    orderNotice = if (vehicleState.tankRoofAiManned) {
+      "الجندي الثاني استلم الرشاش العلوي للدبابة ويغطيك!"
+    } else {
+      "تم إنزال الرامي الثاني عن الرشاش العلوي"
+    }
+    orderNoticeTimer = 2.8f
+    hudSnapshot = hudSnapshot.copy(
+      tankRoofAiManned = vehicleState.tankRoofAiManned,
+      orderNotice = orderNotice,
+    )
+  }
+
+  fun toggleMountTeammateTank() {
+    if (!playerAlive || playerRole != CombatRole.INFANTRY) return
+    if (mountedTankId != null) {
+      mountedTankId = null
+      orderNotice = "نزلت من الرشاش العلوي للدبابة"
+      orderNoticeTimer = 2.0f
+      hudSnapshot = hudSnapshot.copy(mountedTeammateTank = false, orderNotice = orderNotice)
+      return
+    }
+    val nearId = findNearestFriendlyTankId()
+    if (nearId != null) {
+      mountedTankId = nearId
+      isScoped = false
+      crouching = false
+      orderNotice = "صعدت على سطح الدبابة كرامٍ ثانٍ للرشاش العلوي!"
+      orderNoticeTimer = 2.6f
+      hudSnapshot = hudSnapshot.copy(mountedTeammateTank = true, canMountTeammateTank = false, orderNotice = orderNotice)
+    }
+  }
+
+  private fun findNearestFriendlyTankId(): String? {
+    var bestId: String? = null
+    var bestDist = 7.5f
+    for (r in remotePlayers) {
+      if (!r.alive || r.team != playerTeam || r.role != CombatRole.TANK) continue
+      val d = (r.pos - playerPos).length2D()
+      if (d < bestDist) {
+        bestDist = d
+        bestId = "remote:${r.uid}"
+      }
+    }
+    for (t in tanks) {
+      if (!t.alive || t.team != playerTeam) continue
+      val d = (t.pos - playerPos).length2D()
+      if (d < bestDist) {
+        bestDist = d
+        bestId = "ai:${t.id}"
+      }
+    }
+    return bestId
+  }
+
+  private fun mountedTankPosition(id: String): Vec3? = when {
+    id.startsWith("remote:") -> {
+      val uid = id.removePrefix("remote:")
+      remotePlayers.firstOrNull { it.uid == uid && it.alive && it.role == CombatRole.TANK }?.pos
+    }
+    id.startsWith("ai:") -> {
+      val tid = id.removePrefix("ai:")
+      tanks.firstOrNull { it.id == tid && it.alive }?.pos
+    }
+    else -> null
+  }
 
   fun applyControlSettings(settings: ControlSettings) {
     lookSensitivity = settings.lookSensitivity
@@ -465,6 +619,9 @@ class BattleSimulation(
     if (damageFlashTimer > 0f) damageFlashTimer = max(0f, damageFlashTimer - dt)
     if (recoilOffset > 0f) recoilOffset = max(0f, recoilOffset - dt * 5f)
 
+    if (playerMuzzleFlashTimer > 0f) playerMuzzleFlashTimer = max(0f, playerMuzzleFlashTimer - dt)
+    if (playerBombCooldown > 0f) playerBombCooldown = max(0f, playerBombCooldown - dt)
+
     if (!matchOver) {
       updatePlayer(dt)
       updateSoldiers(dt)
@@ -475,6 +632,7 @@ class BattleSimulation(
       updateCaptureZones(dt)
     }
     updateExplosions(dt)
+    updateParticles(dt)
     interpolateRemotes(dt)
     publishHudSnapshot()
   }
@@ -489,40 +647,93 @@ class BattleSimulation(
     }
 
     if (playerFireCooldown > 0f) playerFireCooldown -= dt
+    if (vehicleState.tankRoofAiCooldown > 0f) vehicleState.tankRoofAiCooldown -= dt
+    if (vehicleState.tankRoofFlashTimer > 0f) vehicleState.tankRoofFlashTimer = max(0f, vehicleState.tankRoofFlashTimer - dt)
 
     val forward = forwardFromYawPitch(playerYaw, if (playerRole == CombatRole.AIR) playerPitch else 0f)
     val right = Vec3(cos(degToRad(playerYaw)), 0f, -sin(degToRad(playerYaw)))
 
     when (playerRole) {
       CombatRole.INFANTRY -> {
-        val speed = if (crouching) 4.4f else 7.6f
-        val moveVec = (Vec3(forward.x, 0f, forward.z).normalized() * inputMoveY + right * (-inputMoveX)) * speed * dt
-        val nx = (playerPos.x + moveVec.x).coerceIn(-84f, 84f)
-        val nz = (playerPos.z + moveVec.z).coerceIn(-2f, 84f)
-        playerPos = Vec3(nx, terrain.getHeightAt(nx, nz), nz)
-        if (absMove() > 0.1f) walkCycle += dt * 10f
+        val mId = mountedTankId
+        val mountedPos = mId?.let { mountedTankPosition(it) }
+        if (mId != null && mountedPos != null) {
+          playerPos = mountedPos + Vec3(0f, 1.48f, 0f)
+          if (mId.startsWith("ai:")) {
+            val tid = mId.removePrefix("ai:")
+            tanks.firstOrNull { it.id == tid }?.let {
+              it.roofMgYaw = playerYaw
+              it.roofMgManned = true
+            }
+          }
+        } else {
+          if (mId != null) mountedTankId = null
+          val speed = if (crouching) 4.4f else 7.8f
+          val moveVec = (Vec3(forward.x, 0f, forward.z).normalized() * inputMoveY + right * (-inputMoveX)) * speed * dt
+          val nx = (playerPos.x + moveVec.x).coerceIn(-84f, 84f)
+          val nz = (playerPos.z + moveVec.z).coerceIn(-2f, 84f)
+          playerPos = Vec3(nx, terrain.getHeightAt(nx, nz), nz)
+          if (absMove() > 0.1f) walkCycle += dt * 10f
+        }
       }
       CombatRole.TANK -> {
-        val speed = 8.5f
-        val moveVec = (Vec3(forward.x, 0f, forward.z).normalized() * inputMoveY + right * (-inputMoveX)) * speed * dt
-        val nx = (playerPos.x + moveVec.x).coerceIn(-82f, 82f)
-        val nz = (playerPos.z + moveVec.z).coerceIn(2f, 82f)
-        playerPos = Vec3(nx, terrain.getBaseHeightAt(nx, nz), nz)
+        stepTankPhysics(dt, vehicleState, playerPos, playerYaw, inputMoveX, inputMoveY, terrain) {
+          playerPos = it
+        }
+        if (abs(vehicleState.tankSpeed) > 3.5f && particles.size < 160 && Random.nextFloat() < 0.35f) {
+          spawnParticle(playerPos + Vec3((Random.nextFloat() - 0.5f) * 1.8f, 0.3f, (Random.nextFloat() - 0.5f) * 1.8f), Vec3(0f, 1.4f, 0f), 0.65f, 0.58f, 0.44f, 0.55f, 0.65f)
+        }
+        // AI 2nd Crew Gunner operating the top-hatch .50 cal MG
+        if (vehicleState.tankRoofAiManned && !vehicleState.tankInRoofSeat) {
+          val roofTarget = findNearestEnemyRoofTarget(playerTeam, playerPos, 74f)
+          if (roofTarget != null) {
+            val origin = playerPos + Vec3(0f, 2.65f, 0f)
+            val aim = roofTarget - origin
+            val desiredYaw = radToDeg(atan2(aim.x, aim.z))
+            val deltaYaw = wrapAngleDeg(desiredYaw - vehicleState.tankRoofYaw)
+            vehicleState.tankRoofYaw = wrapAngleDeg(vehicleState.tankRoofYaw + deltaYaw.coerceIn(-160f * dt, 160f * dt))
+            if (vehicleState.tankRoofAiCooldown <= 0f && abs(deltaYaw) < 24f) {
+              vehicleState.tankRoofAiCooldown = 0.17f
+              vehicleState.tankRoofFlashTimer = 0.06f
+              val dir = aim.normalized()
+              projectiles.add(
+                ProjectileEntity(
+                  team = playerTeam,
+                  fromPlayer = true,
+                  pos = origin + dir * 1.15f,
+                  vel = dir * 120f,
+                  damage = 18,
+                  explosiveRadius = 0f,
+                  gravity = 0.35f,
+                  life = 1.25f,
+                )
+              )
+              onSoundEffect(BattleSoundEffect.RIFLE_SHOT, 0.45f)
+            }
+          }
+        }
       }
       CombatRole.NAVY -> {
-        val speed = 11.5f
-        val moveVec = (Vec3(forward.x, 0f, forward.z).normalized() * inputMoveY + right * (-inputMoveX)) * speed * dt
-        val nx = (playerPos.x + moveVec.x).coerceIn(-82f, 82f)
-        val nz = (playerPos.z + moveVec.z).coerceIn(-82f, -14f) // Stay in open water
-        playerPos = Vec3(nx, 0f, nz)
+        stepNavyPhysics(dt, vehicleState, playerPos, inputMoveX, inputMoveY) {
+          playerPos = it
+        }
       }
       CombatRole.AIR -> {
-        val airSpeed = 24f + inputMoveY * 12f
-        val nx = (playerPos.x + forward.x * airSpeed * dt).coerceIn(-86f, 86f)
-        val ny = (playerPos.y + forward.y * airSpeed * dt).coerceIn(14f, 65f)
-        val nz = (playerPos.z + forward.z * airSpeed * dt).coerceIn(-86f, 86f)
-        playerYaw = wrapAngleDeg(playerYaw - inputMoveX * 42f * dt)
-        playerPos = Vec3(nx, ny, nz)
+        stepAirFlightPhysics(
+          dt = dt,
+          state = vehicleState,
+          pos = playerPos,
+          aimYaw = playerYaw,
+          aimPitch = playerPitch,
+          inputStickX = inputMoveX,
+          inputStickY = inputMoveY,
+          terrain = terrain,
+          onPositionUpdated = { playerPos = it },
+          onAnglesUpdated = { y, p -> playerYaw = y; playerPitch = p }
+        )
+        if (vehicleState.airThrottle > 0.92f && particles.size < 160 && Random.nextFloat() < 0.4f) {
+          spawnParticle(playerPos - forwardFromYawPitch(playerYaw, playerPitch) * 2.5f, Vec3(0f, 0.2f, 0f), 0.90f, 0.92f, 0.95f, 0.35f, 0.45f)
+        }
       }
     }
 
@@ -534,9 +745,52 @@ class BattleSimulation(
   private fun absMove(): Float = sqrt(inputMoveX * inputMoveX + inputMoveY * inputMoveY)
 
   private fun firePlayerWeapon() {
+    // 1. Co-op mounted teammate tank roof MG OR Tank 2nd Roof Gunner Seat
+    if ((playerRole == CombatRole.TANK && vehicleState.tankInRoofSeat) ||
+      (playerRole == CombatRole.INFANTRY && mountedTankId != null)
+    ) {
+      playerFireCooldown = 0.09f
+      recoilOffset = 0.4f
+      playerMuzzleFlashTimer = 0.07f
+      vehicleState.tankRoofFlashTimer = 0.07f
+      val mId = mountedTankId
+      if (mId != null && mId.startsWith("ai:")) {
+        val tid = mId.removePrefix("ai:")
+        tanks.firstOrNull { it.id == tid }?.roofMuzzleFlashTimer = 0.07f
+      }
+      onSoundEffect(BattleSoundEffect.RIFLE_SHOT, 0.85f)
+      val yaw = if (playerRole == CombatRole.TANK) vehicleState.tankRoofYaw else playerYaw
+      val origin = if (playerRole == CombatRole.TANK) {
+        Vec3(playerPos.x, playerPos.y + 2.68f, playerPos.z)
+      } else {
+        Vec3(playerPos.x, playerPos.y + 1.25f, playerPos.z)
+      }
+      val dir = forwardFromYawPitch(yaw + (Random.nextFloat() - 0.5f) * 1.4f, playerPitch + (Random.nextFloat() - 0.5f) * 1.2f)
+      projectiles.add(
+        ProjectileEntity(
+          team = playerTeam,
+          fromPlayer = true,
+          pos = origin + dir * 1.25f,
+          vel = dir * 124f,
+          damage = 26,
+          explosiveRadius = 0f,
+          gravity = 0.35f,
+          life = 1.35f,
+        )
+      )
+      return
+    }
+
     val w = activeWeapon
+    if (playerRole == CombatRole.AIR && w == WeaponType.AIR_BOMB && !vehicleState.airAirborne && playerPos.y < 4f) {
+      orderNotice = "أقلع بالطائرة أولاً قبل استخدام القنابل!"
+      orderNoticeTimer = 2.0f
+      return
+    }
+
     playerFireCooldown = w.fireIntervalSec
     recoilOffset = 1f
+    playerMuzzleFlashTimer = 0.08f
 
     if (w == WeaponType.TRENCH_SHOVEL) {
       val forward = forwardFromYawPitch(playerYaw, 0f)
@@ -578,18 +832,34 @@ class BattleSimulation(
       0.88f
     )
 
-    val cam = cameraPosition()
+    val fireYaw = if (playerRole == CombatRole.TANK) vehicleState.tankTurretYaw else playerYaw
+    val origin = when (playerRole) {
+      CombatRole.TANK -> Vec3(playerPos.x, playerPos.y + 1.85f, playerPos.z)
+      CombatRole.NAVY -> Vec3(playerPos.x, 3.4f, playerPos.z)
+      CombatRole.AIR -> playerPos
+      CombatRole.INFANTRY -> cameraPosition()
+    }
     val dir = forwardFromYawPitch(
-      playerYaw + (Random.nextFloat() - 0.5f) * radToDeg(w.spread),
+      fireYaw + (Random.nextFloat() - 0.5f) * radToDeg(w.spread),
       playerPitch + (Random.nextFloat() - 0.5f) * radToDeg(w.spread)
     )
     val grav = when (w) {
       WeaponType.AIR_BOMB -> 18f
-      WeaponType.NAVAL_BATTERY, WeaponType.TANK_CANNON -> 6.5f
+      WeaponType.NAVAL_BATTERY, WeaponType.TANK_CANNON -> 5.8f
       else -> 0.5f
     }
-    val launchPos = cam + dir * 1.4f
-    val vel = if (w == WeaponType.AIR_BOMB) Vec3(dir.x * 16f, -6f, dir.z * 16f) else dir * w.projectileSpeed
+    val launchOffset = when (playerRole) {
+      CombatRole.TANK -> 3.6f
+      CombatRole.NAVY -> 6.8f
+      CombatRole.AIR -> 3.2f
+      CombatRole.INFANTRY -> 1.3f
+    }
+    val launchPos = origin + dir * launchOffset
+    val vel = if (w == WeaponType.AIR_BOMB) {
+      Vec3(dir.x * vehicleState.airSpeed * 0.72f, -7f, dir.z * vehicleState.airSpeed * 0.72f)
+    } else {
+      dir * w.projectileSpeed
+    }
     projectiles.add(
       ProjectileEntity(
         team = playerTeam,
@@ -602,6 +872,9 @@ class BattleSimulation(
         life = w.range / w.projectileSpeed.coerceAtLeast(10f) + 1.5f,
       )
     )
+    if (w.explosiveRadius > 0f) {
+      spawnParticle(launchPos, dir * 4f, 0.92f, 0.78f, 0.45f, 0.75f, 0.35f)
+    }
   }
 
   private fun updateSoldiers(dt: Float) {
@@ -637,6 +910,7 @@ class BattleSimulation(
       }
 
       if (s.fireCooldown > 0f) s.fireCooldown -= dt
+      if (s.muzzleFlashTimer > 0f) s.muzzleFlashTimer = max(0f, s.muzzleFlashTimer - dt)
 
       // Special Spy behavior: blend in near player / friendly squad, then sabotage if undiscovered
       if (s.isSpy) {
@@ -652,8 +926,11 @@ class BattleSimulation(
           val nz = (s.pos.z + stepVec.z).coerceIn(-1f, 84f)
           s.pos = Vec3(nx, terrain.getHeightAt(nx, nz), nz)
           s.yaw = radToDeg(atan2(delta.x, delta.z))
+          s.isMoving = true
+          s.walkPhase += dt * 11f
         } else {
           s.yaw = playerYaw
+          s.isMoving = false
         }
 
         s.spySabotageTimer -= dt
@@ -721,6 +998,10 @@ class BattleSimulation(
         val nz = (s.pos.z + stepVec.z).coerceIn(-1f, 84f)
         s.pos = Vec3(nx, terrain.getHeightAt(nx, nz), nz)
         s.yaw = radToDeg(atan2(delta.x, delta.z))
+        s.isMoving = true
+        s.walkPhase += dt * (speed * 2.1f)
+      } else {
+        s.isMoving = false
       }
 
       // 2. Specialized Class Actions (Digger, Builder, Engineer)
@@ -799,6 +1080,7 @@ class BattleSimulation(
             else -> Triple(0.7f, 10, 78f)
           }
           s.fireCooldown = cd + Random.nextFloat() * 0.25f
+          s.muzzleFlashTimer = 0.08f
           val dir = aim.normalized()
           projectiles.add(
             ProjectileEntity(
@@ -830,6 +1112,10 @@ class BattleSimulation(
         continue
       }
       if (tank.fireCooldown > 0f) tank.fireCooldown -= dt
+      if (tank.roofMgCooldown > 0f) tank.roofMgCooldown -= dt
+      if (tank.recoilOffset > 0f) tank.recoilOffset = max(0f, tank.recoilOffset - dt * 2.5f)
+      if (tank.muzzleFlashTimer > 0f) tank.muzzleFlashTimer = max(0f, tank.muzzleFlashTimer - dt)
+      if (tank.roofMuzzleFlashTimer > 0f) tank.roofMuzzleFlashTimer = max(0f, tank.roofMuzzleFlashTimer - dt)
 
       // Advance slowly toward Zone B/A/C
       val goalZone = if (tank.pos.x < 0f) CaptureZoneId.A else CaptureZoneId.C
@@ -849,12 +1135,16 @@ class BattleSimulation(
         tank.turretYaw = radToDeg(atan2(aim.x, aim.z))
         if (tank.fireCooldown <= 0f) {
           tank.fireCooldown = 2.6f + Random.nextFloat() * 0.8f
+          tank.recoilOffset = 1f
+          tank.muzzleFlashTimer = 0.1f
           val dir = aim.normalized()
+          val muzzlePos = tank.pos + Vec3(0f, 1.9f, 0f) + dir * 2.8f
+          spawnParticle(muzzlePos, dir * 5f, 0.90f, 0.78f, 0.50f, 0.9f, 0.45f)
           projectiles.add(
             ProjectileEntity(
               team = tank.team,
               fromPlayer = false,
-              pos = tank.pos + Vec3(0f, 1.9f, 0f) + dir * 2.5f,
+              pos = muzzlePos,
               vel = dir * 72f,
               damage = 80,
               explosiveRadius = 6f,
@@ -865,6 +1155,35 @@ class BattleSimulation(
         }
       } else {
         tank.turretYaw = tank.hullYaw
+      }
+
+      // 2nd crew gunner firing the top-hatch .50 cal pintle MG at infantry/aircraft
+      if (tank.roofMgManned && mountedTankId != "ai:${tank.id}") {
+        val roofTarget = findNearestEnemyRoofTarget(tank.team, tank.pos, 64f)
+        if (roofTarget != null) {
+          val roofOrigin = tank.pos + Vec3(0f, 2.55f, 0f)
+          val roofAim = roofTarget - roofOrigin
+          tank.roofMgYaw = radToDeg(atan2(roofAim.x, roofAim.z))
+          if (tank.roofMgCooldown <= 0f) {
+            tank.roofMgCooldown = 0.25f + Random.nextFloat() * 0.12f
+            tank.roofMuzzleFlashTimer = 0.06f
+            val rDir = roofAim.normalized()
+            projectiles.add(
+              ProjectileEntity(
+                team = tank.team,
+                fromPlayer = false,
+                pos = roofOrigin + rDir * 1.1f,
+                vel = rDir * 112f,
+                damage = 14,
+                explosiveRadius = 0f,
+                gravity = 0.35f,
+                life = 1.2f,
+              )
+            )
+          }
+        } else {
+          tank.roofMgYaw = tank.turretYaw
+        }
       }
     }
   }
@@ -1116,6 +1435,21 @@ class BattleSimulation(
 
   private fun detonateExplosion(center: Vec3, radius: Float, damage: Int, attackerTeam: TeamFaction, fromPlayer: Boolean) {
     explosions.add(ExplosionEntity(center, radius * 0.65f))
+    repeat(6) {
+      val vx = (Random.nextFloat() - 0.5f) * 8f
+      val vz = (Random.nextFloat() - 0.5f) * 8f
+      val vy = 2.5f + Random.nextFloat() * 6f
+      val isFire = it % 2 == 0
+      spawnParticle(
+        pos = center + Vec3(0f, 0.4f, 0f),
+        vel = Vec3(vx, vy, vz),
+        r = if (isFire) 0.96f else 0.28f,
+        g = if (isFire) 0.52f else 0.27f,
+        b = if (isFire) 0.14f else 0.25f,
+        size = 0.65f + Random.nextFloat() * 0.6f,
+        life = 0.9f + Random.nextFloat() * 0.6f
+      )
+    }
     val distToPlayer = (center - playerPos).length()
     if (distToPlayer < 105f) {
       onSoundEffect(BattleSoundEffect.EXPLOSION, (1f - distToPlayer / 105f).coerceIn(0.22f, 1.0f))
@@ -1197,6 +1531,9 @@ class BattleSimulation(
       t.alive = false
       t.respawnTimer = 14f
       explosions.add(ExplosionEntity(t.pos + Vec3(0f, 1.5f, 0f), 6.5f))
+      repeat(5) {
+        spawnParticle(t.pos + Vec3(0f, 1.4f, 0f), Vec3((Random.nextFloat() - 0.5f) * 5f, 4f + Random.nextFloat() * 4f, (Random.nextFloat() - 0.5f) * 5f), 0.24f, 0.24f, 0.22f, 1.1f, 1.4f)
+      }
       onSoundEffect(BattleSoundEffect.EXPLOSION, 0.85f)
       if (fromPlayer) kills++
       decrementTeamTicket(t.team, 8)
@@ -1213,6 +1550,9 @@ class BattleSimulation(
       sh.alive = false
       sh.respawnTimer = 18f
       explosions.add(ExplosionEntity(sh.pos + Vec3(0f, 3f, 0f), 10f))
+      repeat(5) {
+        spawnParticle(sh.pos + Vec3(0f, 3f, 0f), Vec3((Random.nextFloat() - 0.5f) * 6f, 5f + Random.nextFloat() * 5f, (Random.nextFloat() - 0.5f) * 6f), 0.25f, 0.25f, 0.25f, 1.4f, 1.5f)
+      }
       onSoundEffect(BattleSoundEffect.EXPLOSION, 0.9f)
       if (fromPlayer) kills++
       decrementTeamTicket(sh.team, 14)
@@ -1229,6 +1569,9 @@ class BattleSimulation(
       pl.alive = false
       pl.respawnTimer = 14f
       explosions.add(ExplosionEntity(pl.pos, 7f))
+      repeat(5) {
+        spawnParticle(pl.pos, Vec3((Random.nextFloat() - 0.5f) * 8f, (Random.nextFloat() - 0.5f) * 5f, (Random.nextFloat() - 0.5f) * 8f), 0.30f, 0.28f, 0.26f, 1.2f, 1.3f)
+      }
       onSoundEffect(BattleSoundEffect.EXPLOSION, 0.8f)
       if (fromPlayer) kills++
       decrementTeamTicket(pl.team, 10)
@@ -1276,12 +1619,18 @@ class BattleSimulation(
           if (s.team == TeamFaction.ALLIES) alliesPresence++ else axisPresence++
         }
       }
-      val diff = (alliesPresence - axisPresence).coerceIn(-4, 4)
+      for (t in tanks) {
+        if (!t.alive) continue
+        if (Vec3(t.pos.x - zx, 0f, t.pos.z - zz).length() < 12f) {
+          if (t.team == TeamFaction.ALLIES) alliesPresence += 2 else axisPresence += 2
+        }
+      }
+      val diff = (alliesPresence - axisPresence).coerceIn(-5, 5)
       if (diff != 0) {
-        zone.captureProgress = (zone.captureProgress + diff * 12f * dt).coerceIn(-100f, 100f)
-        if (zone.captureProgress >= 75f) zone.owner = "ALLIES"
-        else if (zone.captureProgress <= -75f) zone.owner = "AXIS"
-        else if (kotlin.math.abs(zone.captureProgress) < 20f) zone.owner = "NEUTRAL"
+        zone.captureProgress = (zone.captureProgress + diff * 18f * dt).coerceIn(-100f, 100f)
+        if (zone.captureProgress >= 85f) zone.owner = "ALLIES"
+        else if (zone.captureProgress <= -85f) zone.owner = "AXIS"
+        else if (abs(zone.captureProgress) < 12f) zone.owner = "NEUTRAL"
       }
       if (zone.owner != prevOwner) {
         if (zone.owner == playerTeam.name) {
@@ -1328,6 +1677,26 @@ class BattleSimulation(
       if (e.progress >= 1f) dead.add(e)
     }
     explosions.removeAll(dead)
+  }
+
+  private fun spawnParticle(pos: Vec3, vel: Vec3, r: Float, g: Float, b: Float, size: Float, life: Float) {
+    if (particles.size >= 160) return
+    particles.add(ParticleEntity(pos, vel, r, g, b, size, life, life))
+  }
+
+  private fun updateParticles(dt: Float) {
+    if (particles.isEmpty()) return
+    val dead = ArrayList<ParticleEntity>()
+    for (p in particles) {
+      p.life -= dt
+      if (p.life <= 0f) {
+        dead.add(p)
+      } else {
+        p.pos = p.pos + p.vel * dt
+        p.vel = Vec3(p.vel.x * 0.96f, p.vel.y + 0.4f * dt, p.vel.z * 0.96f)
+      }
+    }
+    particles.removeAll(dead)
   }
 
   private fun interpolateRemotes(dt: Float) {
@@ -1405,6 +1774,34 @@ class BattleSimulation(
     }
   }
 
+  private fun findNearestEnemyRoofTarget(myTeam: TeamFaction, origin: Vec3, maxRange: Float): Vec3? {
+    var bestPos: Vec3? = null
+    var bestDist = maxRange
+    for (s in soldiers) {
+      if (!s.alive || s.team == myTeam || s.isSpy) continue
+      val d = (s.pos - origin).length()
+      if (d < bestDist) {
+        bestDist = d
+        bestPos = s.pos + Vec3(0f, 1.0f, 0f)
+      }
+    }
+    for (pl in planes) {
+      if (!pl.alive || pl.team == myTeam) continue
+      val d = (pl.pos - origin).length()
+      if (d < bestDist + 20f) {
+        bestDist = d
+        bestPos = pl.pos
+      }
+    }
+    if (playerAlive && playerTeam != myTeam) {
+      val d = (playerPos - origin).length()
+      if (d < bestDist) {
+        bestPos = playerPos + Vec3(0f, 1.0f, 0f)
+      }
+    }
+    return bestPos
+  }
+
   private fun publishHudSnapshot() {
     val squadHud = soldiers.filter { it.isPlayerSquad }.map {
       SquadMemberHud(it.id, it.soldierClass, it.hp, it.maxHp, it.alive, it.activeOrder)
@@ -1413,7 +1810,6 @@ class BattleSimulation(
     blips.add(MinimapBlip(playerPos.x, playerPos.z, playerTeam, "PLAYER"))
     for (s in soldiers) {
       if (!s.alive) continue
-      // Spies appear as friendly dots on minimap until discovered!
       val blipTeam = if (s.isSpy) s.apparentTeam else s.team
       val blipKind = when {
         s.isEnemyCommander -> "COMMANDER"
@@ -1434,6 +1830,9 @@ class BattleSimulation(
 
     val activeSpyCount = soldiers.count { it.isSpy && it.alive }
     val enemyCmdAlive = soldiers.any { it.isEnemyCommander && it.alive }
+    val activeZone = if (playerAlive && playerRole != CombatRole.AIR) {
+      captureZones.firstOrNull { Vec3(playerPos.x - it.id.worldX, 0f, playerPos.z - it.id.worldZ).length() < 12f }
+    } else null
 
     hudSnapshot = HudSnapshot(
       playerHp = playerHp.coerceAtLeast(0),
@@ -1442,6 +1841,8 @@ class BattleSimulation(
       respawnSeconds = kotlin.math.ceil(playerRespawnTimer.toDouble()).toInt().coerceAtLeast(0),
       playerRole = playerRole,
       activeWeapon = activeWeapon,
+      roleWeaponIndex = weaponIndex % roleWeapons.size,
+      roleWeaponsCount = roleWeapons.size,
       isScoped = isScoped,
       inTrench = playerRole == CombatRole.INFANTRY && terrain.isTrenchAtWorld(playerPos.x, playerPos.z),
       crouching = crouching,
@@ -1457,6 +1858,12 @@ class BattleSimulation(
       zoneAOwner = captureZones[0].owner,
       zoneBOwner = captureZones[1].owner,
       zoneCOwner = captureZones[2].owner,
+      zoneAProgress = captureZones[0].captureProgress,
+      zoneBProgress = captureZones[1].captureProgress,
+      zoneCProgress = captureZones[2].captureProgress,
+      activeCaptureZoneName = activeZone?.id?.arabicLabel ?: "",
+      activeCaptureProgressAbs = abs(activeZone?.captureProgress ?: 0f).toInt(),
+      activeCaptureColorTeam = activeZone?.bannerTeam ?: "NEUTRAL",
       activeOrder = currentOrder,
       activeOrderTargetZone = currentOrderZone,
       orderNotice = if (orderNoticeTimer > 0f) orderNotice else "",
@@ -1467,6 +1874,23 @@ class BattleSimulation(
       playerPosX = playerPos.x,
       playerPosZ = playerPos.z,
       playerYaw = playerYaw,
+      airThrottle = vehicleState.airThrottle,
+      airSpeedKmh = (vehicleState.airSpeed * 10f).toInt(),
+      airAltitudeM = playerPos.y.toInt(),
+      airRollDeg = vehicleState.airRoll,
+      airStallWarning = vehicleState.airStallWarning,
+      airAirborne = vehicleState.airAirborne,
+      airGearDown = vehicleState.airGearDown,
+      tankHullYaw = vehicleState.tankHullYaw,
+      tankTurretYaw = vehicleState.tankTurretYaw,
+      tankRoofYaw = vehicleState.tankRoofYaw,
+      tankSpeedKmh = abs(vehicleState.tankSpeed * 3.6f).toInt(),
+      tankGearLabel = vehicleState.tankGearLabel,
+      tankReloadProgress = (1f - (playerFireCooldown / activeWeapon.fireIntervalSec.coerceAtLeast(0.05f))).coerceIn(0f, 1f),
+      tankInRoofSeat = vehicleState.tankInRoofSeat,
+      tankRoofAiManned = vehicleState.tankRoofAiManned,
+      canMountTeammateTank = playerRole == CombatRole.INFANTRY && playerAlive && mountedTankId == null && findNearestFriendlyTankId() != null,
+      mountedTeammateTank = playerRole == CombatRole.INFANTRY && mountedTankId != null,
       squadMembers = squadHud,
       minimapBlips = blips,
     )

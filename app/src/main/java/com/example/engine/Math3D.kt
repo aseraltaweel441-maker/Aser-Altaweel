@@ -78,6 +78,14 @@ class TerrainMap(
   private fun idxV(vx: Int, vz: Int): Int = vz * (gridSize + 1) + vx
   private fun idxC(cx: Int, cz: Int): Int = cz * gridSize + cx
 
+  fun isAlliesRunway(wx: Float, wz: Float): Boolean = wx in -64f..-52f && wz in 10f..68f
+  fun isAxisRunway(wx: Float, wz: Float): Boolean = wx in 52f..64f && wz in 12f..70f
+  fun isOnRunway(wx: Float, wz: Float): Boolean = isAlliesRunway(wx, wz) || isAxisRunway(wx, wz)
+  fun isInCreek(wx: Float, wz: Float): Boolean {
+    val creekZ = 26.5f + sin(wx * 0.06f) * 3.2f
+    return wz > 12f && abs(wz - creekZ) < 2.2f && abs(wx) > 3.5f && !isOnRunway(wx, wz)
+  }
+
   private fun generateCoastalTheatre() {
     for (vz in 0..gridSize) {
       val wz = -halfWorld + vz * cellSize
@@ -85,36 +93,55 @@ class TerrainMap(
         val wx = -halfWorld + vx * cellSize
         val h = when {
           wz < -14f -> {
-            // Sea floor sloping down
             -4.2f + ((wz + 90f) / 76f).coerceIn(0f, 1f) * 3.0f
           }
           wz < 6f -> {
-            // Sandy beachhead rising gently from waterline
             val t = (wz + 14f) / 20f
             -1.2f + t * 3.2f + sin(wx * 0.08f) * 0.25f
           }
+          isAlliesRunway(wx, wz) -> 2.45f
+          isAxisRunway(wx, wz) -> 3.65f
           else -> {
-            // Rolling WW2 coastal ridges & hills
-            val hillA = expPeak(wx, wz, -28f, 18f, 22f, 2.2f)
-            val hillB = expPeak(wx, wz, 0f, 34f, 24f, 3.6f)
-            val hillC = expPeak(wx, wz, 28f, 44f, 22f, 4.4f)
-            val ridge = sin(wx * 0.06f) * cos(wz * 0.055f) * 1.4f
-            2.1f + ((wz - 6f) / 80f) * 2.8f + hillA + hillB + hillC + ridge
+            val hillA = expPeak(wx, wz, -28f, 18f, 20f, 2.0f)
+            val hillB = expPeak(wx, wz, 0f, 34f, 22f, 2.8f)
+            val hillC = expPeak(wx, wz, 28f, 44f, 20f, 4.2f)
+            val ridge = sin(wx * 0.06f) * cos(wz * 0.055f) * 1.2f
+            var raw = 2.1f + ((wz - 6f) / 80f) * 2.6f + hillA + hillB + hillC + ridge
+            // Smoothly carve shallow coastal creek at z ~ 26.5 (crossed by stone bridge at x=0)
+            val creekZ = 26.5f + sin(wx * 0.06f) * 3.2f
+            val creekDist = abs(wz - creekZ)
+            if (creekDist < 3.6f && !isOnRunway(wx, wz)) {
+              val dip = (1f - creekDist / 3.6f) * 1.65f
+              raw -= dip
+            }
+            // Flatten Zone A, B, C capture pads for crisp flag/building placement
+            for ((zx, zz, padH) in listOf(
+              Triple(-28f, 18f, 3.8f),
+              Triple(0f, 34f, 5.2f),
+              Triple(28f, 44f, 6.2f),
+            )) {
+              val d = sqrt((wx - zx) * (wx - zx) + (wz - zz) * (wz - zz))
+              if (d < 9.5f) {
+                val blend = (1f - d / 9.5f).coerceIn(0f, 1f)
+                raw = lerp(raw, padH, blend * 0.85f)
+              }
+            }
+            raw
           }
         }
         baseHeights[idxV(vx, vz)] = h
       }
     }
 
-    // Carve initial WW2 coastal trench lines near Zone A, Zone B, Zone C
+    // Carve WW2 defensive trench network near Zone A, Zone B, Zone C
     for (gx in 18..42) {
       if (gx % 2 == 0 || gx in 24..36) {
-        carveInitialTrenchCell(gx, 36) // Forward coastal trench line
-        carveInitialTrenchCell(gx, 42) // Mid-ridge trench line
+        carveInitialTrenchCell(gx, 36)
+        carveInitialTrenchCell(gx, 42)
       }
     }
-    for (gx in 15..25) carveInitialTrenchCell(gx, 33)
-    for (gx in 35..46) carveInitialTrenchCell(gx, 46)
+    for (gx in 16..24) carveInitialTrenchCell(gx, 33)
+    for (gx in 36..45) carveInitialTrenchCell(gx, 46)
     meshDirty = true
   }
 
@@ -149,7 +176,7 @@ class TerrainMap(
   fun isLandAtWorld(wx: Float, wz: Float): Boolean = getBaseHeightAt(wx, wz) > 0.25f
 
   fun digTrenchAtWorld(wx: Float, wz: Float): Pair<Int, Int>? {
-    if (wz < -4f) return null // Cannot dig trench in the sea
+    if (wz < -4f || isOnRunway(wx, wz)) return null
     val cx = worldToCellX(wx).coerceIn(1, gridSize - 2)
     val cz = worldToCellZ(wz).coerceIn(1, gridSize - 2)
     val idx = idxC(cx, cz)
@@ -174,7 +201,6 @@ class TerrainMap(
     val cVx = vx.coerceIn(0, gridSize)
     val cVz = vz.coerceIn(0, gridSize)
     var h = baseHeights[idxV(cVx, cVz)]
-    // Lower vertex if adjacent to any dug trench cell
     var nearTrench = false
     for (dz in -1..0) {
       for (dx in -1..0) {

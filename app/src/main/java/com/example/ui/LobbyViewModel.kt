@@ -34,6 +34,7 @@ data class LobbySelection(
   val team: TeamFaction = TeamFaction.ALLIES,
   val role: CombatRole = CombatRole.INFANTRY,
   val commandRank: CommandRank = CommandRank.FIELD_COMMANDER,
+  val aiCountPerTeam: Int = 10,
   val callsign: String = "Commander",
   val roomTitle: String = "معركة الساحل 1944",
 )
@@ -46,6 +47,10 @@ data class BattleLaunchArgs(
   val commandRank: CommandRank,
   val callsign: String,
   val isHost: Boolean,
+  val aiCountPerTeam: Int = 10,
+  val spawnX: Float? = null,
+  val spawnZ: Float? = null,
+  val spawnYaw: Float? = null,
 )
 
 class LobbyViewModel(
@@ -146,6 +151,10 @@ class LobbyViewModel(
     _selection.value = _selection.value.copy(callsign = name.take(30))
   }
 
+  fun setAiCountPerTeam(count: Int) {
+    _selection.value = _selection.value.copy(aiCountPerTeam = count.coerceIn(4, 24))
+  }
+
   fun setRoomTitle(title: String) {
     _selection.value = _selection.value.copy(roomTitle = title.take(50))
   }
@@ -184,7 +193,8 @@ class LobbyViewModel(
             role = sel.role,
             commandRank = CommandRank.FIELD_COMMANDER,
             callsign = sel.callsign,
-            isHost = true
+            isHost = true,
+            aiCountPerTeam = sel.aiCountPerTeam
           )
         )
       }.onFailure { err ->
@@ -227,7 +237,8 @@ class LobbyViewModel(
             role = sel.role,
             commandRank = sel.commandRank,
             callsign = sel.callsign,
-            isHost = true
+            isHost = true,
+            aiCountPerTeam = sel.aiCountPerTeam
           )
         )
       }.onFailure { err ->
@@ -259,7 +270,8 @@ class LobbyViewModel(
             role = sel.role,
             commandRank = sel.commandRank,
             callsign = sel.callsign,
-            isHost = room.hostUid == currentUserId
+            isHost = room.hostUid == currentUserId,
+            aiCountPerTeam = sel.aiCountPerTeam
           )
         )
       }.onFailure { err ->

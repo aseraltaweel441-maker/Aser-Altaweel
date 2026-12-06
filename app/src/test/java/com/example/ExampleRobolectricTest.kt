@@ -181,4 +181,154 @@ class ExampleRobolectricTest {
 
     assertTrue(savedFromEditor != null)
   }
+
+  @Test
+  fun `unified launch menu lets user configure solo multi and ai count`() {
+    var launchedTeam: com.example.data.TeamFaction? = null
+    var launchedRole: com.example.data.CombatRole? = null
+    var launchedAiCount: Int = 0
+
+    composeTestRule.setContent {
+      FrontlineTheme {
+        AuthScreen(
+          onAuthSuccess = {},
+          onPlaySoloConfigured = { team, role, aiCount ->
+            launchedTeam = team
+            launchedRole = role
+            launchedAiCount = aiCount
+          }
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("menu_mode_multiplayer").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("menu_mode_solo").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("guest_team_axis").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("guest_role_air").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("ai_preset_16").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("guest_offline_play_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals(com.example.data.TeamFaction.AXIS, launchedTeam)
+    assertEquals(com.example.data.CombatRole.AIR, launchedRole)
+    assertEquals(16, launchedAiCount)
+  }
+
+  @Test
+  fun `simulation spawns requested ai army and runs war thunder flight and tank physics`() {
+    val airSim = com.example.engine.BattleSimulation(
+      playerTeam = com.example.data.TeamFaction.ALLIES,
+      playerRole = com.example.data.CombatRole.AIR,
+      aiCountPerTeam = 16,
+    )
+    val friendlyNonSpyCount = airSim.soldiers.count { it.team == com.example.data.TeamFaction.ALLIES && !it.isSpy }
+    assertEquals(16, friendlyNonSpyCount)
+    assertEquals(6, airSim.tanks.size)
+    assertEquals(6, airSim.planes.size)
+
+    // Aircraft starts grounded on the airfield runway, accelerates with WEP, lifts off, then stalls on low throttle
+    org.junit.Assert.assertFalse(airSim.hudSnapshot.airAirborne)
+    airSim.setAirThrottle(1.10f)
+    airSim.triggerTakeoffPullUp()
+    repeat(60) { airSim.step(0.05f) }
+    assertTrue("Expected aircraft to lift off runway", airSim.hudSnapshot.airAirborne)
+    val highSpeed = airSim.hudSnapshot.airSpeedKmh
+    assertTrue("Expected WEP speed > 420 km/h, was $highSpeed", highSpeed > 420)
+
+    airSim.setAirThrottle(0.05f)
+    airSim.playerPitch = 40f
+    repeat(60) { airSim.step(0.05f) }
+    assertTrue(airSim.hudSnapshot.airStallWarning)
+
+    // Tank physics + 2nd crew roof MG (AI gunner & manual roof seat)
+    val tankSim = com.example.engine.BattleSimulation(
+      playerTeam = com.example.data.TeamFaction.ALLIES,
+      playerRole = com.example.data.CombatRole.TANK,
+      aiCountPerTeam = 8,
+    )
+    tankSim.inputMoveY = 1f
+    tankSim.inputMoveX = 0.8f
+    tankSim.addLookDelta(90f, 0f)
+    repeat(15) { tankSim.step(0.05f) }
+    assertTrue(tankSim.hudSnapshot.tankSpeedKmh > 0)
+
+    tankSim.toggleTankRoofAiGunner()
+    assertTrue(tankSim.hudSnapshot.tankRoofAiManned)
+    tankSim.toggleTankRoofSeat()
+    assertTrue(tankSim.hudSnapshot.tankInRoofSeat)
+    tankSim.inputFiring = true
+    tankSim.step(0.05f)
+    assertTrue(tankSim.projectiles.any { it.fromPlayer })
+  }
+
+  @Test
+  fun `deployment map lets player choose branch and runway spawn point`() {
+    var deployedRole: com.example.data.CombatRole? = null
+    var deployedSpawn: com.example.data.DeploymentSpawnPoint? = null
+
+    composeTestRule.setContent {
+      FrontlineTheme {
+        com.example.ui.DeploymentMapScreen(
+          team = com.example.data.TeamFaction.ALLIES,
+          initialRole = com.example.data.CombatRole.INFANTRY,
+          aiCountPerTeam = 12,
+          isMultiplayer = false,
+          onDeploy = { role, spawn ->
+            deployedRole = role
+            deployedSpawn = spawn
+          },
+          onBack = {}
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("overhead_deployment_map").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("map_role_air").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("deploy_from_map_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals(com.example.data.CombatRole.AIR, deployedRole)
+    assertEquals(com.example.data.DeploymentSpawnPoint.ALLIES_RUNWAY, deployedSpawn)
+  }
+
+  @Test
+  fun `flag raising capture requires lowering enemy flag and raising friendly flag`() {
+    val sim = com.example.engine.BattleSimulation(
+      playerTeam = com.example.data.TeamFaction.ALLIES,
+      playerRole = com.example.data.CombatRole.INFANTRY,
+      aiCountPerTeam = 4,
+      initialSpawnX = com.example.data.CaptureZoneId.B.worldX,
+      initialSpawnZ = com.example.data.CaptureZoneId.B.worldZ,
+    )
+    // Remove AI units from contesting Zone B during isolated flag-raising test
+    sim.soldiers.clear()
+    sim.tanks.clear()
+    sim.planes.clear()
+    sim.ships.clear()
+    val zoneB = sim.captureZones[1]
+    zoneB.owner = "AXIS"
+    zoneB.captureProgress = -90f
+
+    // Player stands inside Zone B: first lowers Axis flag toward neutral, then raises Allies flag
+    repeat(80) { sim.step(0.05f) }
+    assertTrue("Expected Allies progress > 0, was ${zoneB.captureProgress}", zoneB.captureProgress > 0f)
+
+    repeat(100) { sim.step(0.05f) }
+    assertEquals("ALLIES", zoneB.owner)
+    assertEquals(com.example.data.CaptureZoneId.B.arabicLabel, sim.hudSnapshot.activeCaptureZoneName)
+    assertTrue(zoneB.flagHeightFraction >= 0.85f)
+  }
+
+  @Test
+  fun `fps counter badge displays current fps`() {
+    composeTestRule.setContent {
+      FrontlineTheme {
+        com.example.ui.FpsCounterBadge(fps = 60)
+      }
+    }
+    composeTestRule.onNodeWithTag("fps_counter_badge").assertIsDisplayed()
+  }
 }

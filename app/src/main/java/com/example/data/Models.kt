@@ -86,12 +86,39 @@ enum class SpyTrait(val arabicHint: String) {
 enum class CaptureZoneId(val arabicLabel: String, val worldX: Float, val worldZ: Float) {
   NONE("لا يوجد", 0f, 0f),
   A("المنطقة A (الشاطئ)", -28f, 18f),
-  B("المنطقة B (الخنادق الوسطى)", 0f, 34f),
+  B("المنطقة B (البلدة الوسطى)", 0f, 34f),
   C("المنطقة C (التلال المحصنة)", 28f, 44f);
 
   companion object {
     fun safeFrom(raw: String?): CaptureZoneId =
       entries.firstOrNull { it.name == raw } ?: NONE
+  }
+}
+
+enum class DeploymentSpawnPoint(
+  val arabicLabel: String,
+  val team: TeamFaction,
+  val role: CombatRole,
+  val worldX: Float,
+  val worldZ: Float,
+  val initialYaw: Float,
+) {
+  ALLIES_RUNWAY("مدرج الحلفاء الغربي (إقلاع)", TeamFaction.ALLIES, CombatRole.AIR, -58f, 14f, 0f),
+  AXIS_RUNWAY("مدرج المحور الشرقي (إقلاع)", TeamFaction.AXIS, CombatRole.AIR, 58f, 66f, 180f),
+  ALLIES_TANK_BEACH("إنزال الدبابات — الشاطئ", TeamFaction.ALLIES, CombatRole.TANK, -16f, 10f, 0f),
+  ALLIES_TANK_FLANK("دعم الدبابات — الجسر", TeamFaction.ALLIES, CombatRole.TANK, 14f, 14f, -12f),
+  AXIS_TANK_NORTH("لواء الدبابات — التلال", TeamFaction.AXIS, CombatRole.TANK, 18f, 64f, 180f),
+  AXIS_TANK_WEST("كمين الدبابات — الغرب", TeamFaction.AXIS, CombatRole.TANK, -22f, 60f, 165f),
+  ALLIES_INF_WEST("شاطئ الإنزال (غرب A)", TeamFaction.ALLIES, CombatRole.INFANTRY, -24f, 8f, 0f),
+  ALLIES_INF_CENTER("خط الاشتباك الأوسط", TeamFaction.ALLIES, CombatRole.INFANTRY, -2f, 12f, 0f),
+  AXIS_INF_CENTER("البلدة المحصنة B", TeamFaction.AXIS, CombatRole.INFANTRY, 2f, 56f, 180f),
+  AXIS_INF_EAST("مرتفعات C الشرقية", TeamFaction.AXIS, CombatRole.INFANTRY, 28f, 60f, 180f),
+  ALLIES_NAVY_WEST("ميناء الحلفاء البحري", TeamFaction.ALLIES, CombatRole.NAVY, -30f, -32f, 15f),
+  AXIS_NAVY_EAST("أسطول المحور البحري", TeamFaction.AXIS, CombatRole.NAVY, 30f, -58f, 190f);
+
+  companion object {
+    fun optionsFor(team: TeamFaction, role: CombatRole): List<DeploymentSpawnPoint> =
+      entries.filter { it.team == team && it.role == role }
   }
 }
 

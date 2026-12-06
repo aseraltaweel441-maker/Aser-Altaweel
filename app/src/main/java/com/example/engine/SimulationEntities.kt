@@ -7,6 +7,7 @@ import com.example.data.SquadSoldierClass
 import com.example.data.SpyTrait
 import com.example.data.TeamFaction
 import com.example.data.WeaponType
+import kotlin.math.abs
 
 class SoldierEntity(
   val id: String,
@@ -30,6 +31,9 @@ class SoldierEntity(
   val apparentTeam: TeamFaction = team,
   val spyTrait: SpyTrait? = null,
   var spySabotageTimer: Float = 22f,
+  var walkPhase: Float = 0f,
+  var isMoving: Boolean = false,
+  var muzzleFlashTimer: Float = 0f,
 )
 
 class TankEntity(
@@ -44,6 +48,12 @@ class TankEntity(
   var fireCooldown: Float = 0f,
   var respawnTimer: Float = 0f,
   var isPlayerOwned: Boolean = false,
+  var recoilOffset: Float = 0f,
+  var muzzleFlashTimer: Float = 0f,
+  var roofMgYaw: Float = hullYaw,
+  var roofMgCooldown: Float = 0f,
+  var roofMgManned: Boolean = true,
+  var roofMuzzleFlashTimer: Float = 0f,
 )
 
 class ShipEntity(
@@ -91,7 +101,17 @@ class CaptureZoneState(
   val id: CaptureZoneId,
   var owner: String = "NEUTRAL",
   var captureProgress: Float = 0f, // -100 (AXIS) .. +100 (ALLIES)
-)
+) {
+  val bannerTeam: String
+    get() = when {
+      captureProgress > 6f -> "ALLIES"
+      captureProgress < -6f -> "AXIS"
+      else -> "NEUTRAL"
+    }
+
+  val flagHeightFraction: Float
+    get() = (abs(captureProgress) / 100f).coerceIn(0.05f, 1.0f)
+}
 
 class ProjectileEntity(
   val team: TeamFaction,
@@ -111,6 +131,17 @@ class ExplosionEntity(
 ) {
   val currentRadius: Float get() = 0.5f + maxRadius * progress
 }
+
+class ParticleEntity(
+  var pos: Vec3,
+  var vel: Vec3,
+  var r: Float,
+  var g: Float,
+  var b: Float,
+  var size: Float,
+  var life: Float,
+  val maxLife: Float,
+)
 
 class RemotePlayerEntity(
   val uid: String,
@@ -148,6 +179,8 @@ data class HudSnapshot(
   val respawnSeconds: Int = 0,
   val playerRole: CombatRole = CombatRole.INFANTRY,
   val activeWeapon: WeaponType = WeaponType.ASSAULT_SMG,
+  val roleWeaponIndex: Int = 0,
+  val roleWeaponsCount: Int = 1,
   val isScoped: Boolean = false,
   val inTrench: Boolean = false,
   val crouching: Boolean = false,
@@ -163,6 +196,12 @@ data class HudSnapshot(
   val zoneAOwner: String = "NEUTRAL",
   val zoneBOwner: String = "NEUTRAL",
   val zoneCOwner: String = "NEUTRAL",
+  val zoneAProgress: Float = 0f,
+  val zoneBProgress: Float = 0f,
+  val zoneCProgress: Float = 0f,
+  val activeCaptureZoneName: String = "",
+  val activeCaptureProgressAbs: Int = 0,
+  val activeCaptureColorTeam: String = "NEUTRAL",
   val activeOrder: SquadOrderType = SquadOrderType.FOLLOW_ME,
   val activeOrderTargetZone: CaptureZoneId = CaptureZoneId.NONE,
   val orderNotice: String = "",
@@ -173,6 +212,23 @@ data class HudSnapshot(
   val playerPosX: Float = 0f,
   val playerPosZ: Float = 0f,
   val playerYaw: Float = 0f,
+  val airThrottle: Float = 0f,
+  val airSpeedKmh: Int = 0,
+  val airAltitudeM: Int = 2,
+  val airRollDeg: Float = 0f,
+  val airStallWarning: Boolean = false,
+  val airAirborne: Boolean = false,
+  val airGearDown: Boolean = true,
+  val tankHullYaw: Float = 0f,
+  val tankTurretYaw: Float = 0f,
+  val tankRoofYaw: Float = 0f,
+  val tankSpeedKmh: Int = 0,
+  val tankGearLabel: String = "N",
+  val tankReloadProgress: Float = 1f,
+  val tankInRoofSeat: Boolean = false,
+  val tankRoofAiManned: Boolean = false,
+  val canMountTeammateTank: Boolean = false,
+  val mountedTeammateTank: Boolean = false,
   val squadMembers: List<SquadMemberHud> = emptyList(),
   val minimapBlips: List<MinimapBlip> = emptyList(),
 )

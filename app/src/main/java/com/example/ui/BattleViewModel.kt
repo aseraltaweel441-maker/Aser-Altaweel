@@ -58,6 +58,10 @@ class BattleViewModel(
     playerTeam = args.team,
     playerRole = args.role,
     isHost = args.isHost,
+    aiCountPerTeam = args.aiCountPerTeam,
+    initialSpawnX = args.spawnX,
+    initialSpawnZ = args.spawnZ,
+    initialSpawnYaw = args.spawnYaw,
     onFortificationCreated = { fortType, gridX, gridZ, yaw ->
       val repo = repository ?: return@BattleSimulation
       viewModelScope.launch {
