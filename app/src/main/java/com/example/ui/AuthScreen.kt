@@ -85,6 +85,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+@Suppress("DiscouragedApi")
+private fun resolveDefaultWebClientId(context: Context): String? {
+  val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+  if (resId == 0) return null
+  return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+private fun safeFirebaseAuth() = runCatching { Firebase.auth }.getOrNull()
+
 fun attemptAutoSignIn(
   context: Context,
   credentialManager: CredentialManager,
@@ -92,18 +101,17 @@ fun attemptAutoSignIn(
   onUnauthenticated: () -> Unit,
   scope: CoroutineScope,
 ) {
-  val currentUser = try {
-    Firebase.auth.currentUser
-  } catch (_: IllegalStateException) {
-    null
+  val auth = safeFirebaseAuth()
+  if (auth == null) {
+    onUnauthenticated()
+    return
   }
-  if (currentUser != null) {
+  if (auth.currentUser != null) {
     onAuthSuccess()
     return
   }
-  val clientId = try {
-    context.getString(R.string.default_web_client_id)
-  } catch (_: Exception) {
+  val clientId = resolveDefaultWebClientId(context)
+  if (clientId == null) {
     onUnauthenticated()
     return
   }
@@ -121,7 +129,7 @@ fun attemptAutoSignIn(
       val cred = credentialManager.getCredential(context, request).credential
       if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-        Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+        auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
         onAuthSuccess()
       } else {
         onUnauthenticated()
@@ -140,10 +148,10 @@ fun onGoogleSignInClicked(
   scope: CoroutineScope,
   onAuthCancelled: () -> Unit = {},
 ) {
-  val clientId = try {
-    context.getString(R.string.default_web_client_id)
-  } catch (_: Exception) {
-    onAuthError("تعذر العثور على إعدادات تسجيل الدخول (default_web_client_id)")
+  val auth = safeFirebaseAuth()
+  val clientId = resolveDefaultWebClientId(context)
+  if (auth == null || clientId == null) {
+    onAuthError("تسجيل الدخول عبر Google غير مفعّل في نسخة GitHub (ينقصها google-services.json). يمكنك اللعب فوراً بالأسفل عبر «لعب كضيف الآن».")
     return
   }
   val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -161,7 +169,7 @@ fun onGoogleSignInClicked(
       val cred = credentialManager.getCredential(activity, request).credential
       if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-        Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+        auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
         onAuthSuccess()
       } else {
         onAuthError("نوع بيانات الاعتماد غير متوقع")
@@ -194,7 +202,7 @@ fun signOut(
       } catch (e: Exception) {
         Log.w("Auth", "Failed to clear credential state: ${e.message}")
       } finally {
-        Firebase.auth.signOut()
+        safeFirebaseAuth()?.signOut()
         onSignOutComplete()
       }
     }

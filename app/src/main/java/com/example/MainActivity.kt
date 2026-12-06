@@ -48,16 +48,20 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
-  var currentUser by remember { mutableStateOf(auth.currentUser) }
+fun AppNavigation(auth: FirebaseAuth? = remember { runCatching { Firebase.auth }.getOrNull() }) {
+  var currentUser by remember(auth) { mutableStateOf(auth?.currentUser) }
   var guestBattleArgs by remember { mutableStateOf<BattleLaunchArgs?>(null) }
 
-  DisposableEffect(Unit) {
-    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-      currentUser = firebaseAuth.currentUser
+  DisposableEffect(auth) {
+    if (auth == null) {
+      onDispose {}
+    } else {
+      val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        currentUser = firebaseAuth.currentUser
+      }
+      auth.addAuthStateListener(listener)
+      onDispose { auth.removeAuthStateListener(listener) }
     }
-    auth.addAuthStateListener(listener)
-    onDispose { auth.removeAuthStateListener(listener) }
   }
 
   val user = currentUser
@@ -67,7 +71,7 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
       AuthScreen(
         onAuthSuccess = {
           guestBattleArgs = null
-          currentUser = auth.currentUser
+          currentUser = auth?.currentUser
         },
         onPlayGuestOffline = { role ->
           guestBattleArgs = BattleLaunchArgs(
