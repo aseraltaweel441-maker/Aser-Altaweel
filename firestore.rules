@@ -1,0 +1,241 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidRole(role) {
+      return role in ['INFANTRY', 'TANK', 'NAVY', 'AIR'];
+    }
+
+    function isValidTeam(team) {
+      return team in ['ALLIES', 'AXIS'];
+    }
+
+    function isValidZoneOwner(owner) {
+      return owner in ['NEUTRAL', 'ALLIES', 'AXIS'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.callsign is string && data.callsign.size() >= 1 && data.callsign.size() <= 30 &&
+             isValidRole(data.preferredRole) &&
+             data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 1000000 &&
+             data.wins is int && data.wins >= 0 && data.wins <= 1000000 &&
+             data.kills is int && data.kills >= 0 && data.kills <= 10000000 &&
+             data.trenchesDug is int && data.trenchesDug >= 0 && data.trenchesDug <= 1000000 &&
+             data.barricadesBuilt is int && data.barricadesBuilt >= 0 && data.barricadesBuilt <= 1000000;
+    }
+
+    function isValidMatchRoom(data) {
+      return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 50 &&
+             data.mode in ['SOLO', 'MULTIPLAYER'] &&
+             data.status in ['LOBBY', 'IN_PROGRESS', 'FINISHED'] &&
+             data.maxPlayers is int && data.maxPlayers >= 1 && data.maxPlayers <= 20 &&
+             data.alliesTickets is int && data.alliesTickets >= 0 && data.alliesTickets <= 500 &&
+             data.axisTickets is int && data.axisTickets >= 0 && data.axisTickets <= 500 &&
+             isValidZoneOwner(data.zoneAOwner) &&
+             isValidZoneOwner(data.zoneBOwner) &&
+             isValidZoneOwner(data.zoneCOwner) &&
+             data.winnerTeam in ['NONE', 'ALLIES', 'AXIS'] &&
+             data.playerCount is int && data.playerCount >= 1 && data.playerCount <= 20 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string;
+    }
+
+    function isValidParticipant(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.callsign is string && data.callsign.size() >= 1 && data.callsign.size() <= 30 &&
+             isValidTeam(data.team) &&
+             isValidRole(data.role) &&
+             data.commandRank in ['FIELD_COMMANDER', 'SQUAD_LEADER'] &&
+             data.posX is number && data.posX >= -500 && data.posX <= 500 &&
+             data.posY is number && data.posY >= -50 && data.posY <= 500 &&
+             data.posZ is number && data.posZ >= -500 && data.posZ <= 500 &&
+             data.yaw is number && data.yaw >= -3600 && data.yaw <= 3600 &&
+             data.pitch is number && data.pitch >= -180 && data.pitch <= 180 &&
+             data.hp is int && data.hp >= 0 && data.hp <= 2000 &&
+             data.alive is bool &&
+             data.kills is int && data.kills >= 0 && data.kills <= 1000 &&
+             data.matchMode in ['SOLO', 'MULTIPLAYER'];
+    }
+
+    function isValidOrder(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.issuerCallsign is string && data.issuerCallsign.size() >= 1 && data.issuerCallsign.size() <= 30 &&
+             isValidTeam(data.team) &&
+             data.orderType in ['ATTACK_ZONE', 'DEFEND_ZONE', 'ATTACK_ENEMY_COMMANDER', 'DIG_TRENCH', 'BUILD_BARRICADE', 'FOLLOW_ME', 'HOLD_POSITION', 'REPAIR_SUPPORT'] &&
+             data.targetZone in ['NONE', 'A', 'B', 'C'] &&
+             data.targetX is number && data.targetX >= -500 && data.targetX <= 500 &&
+             data.targetZ is number && data.targetZ >= -500 && data.targetZ <= 500 &&
+             data.matchMode in ['SOLO', 'MULTIPLAYER'];
+    }
+
+    function isValidFortification(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidTeam(data.team) &&
+             data.fortType in ['TRENCH', 'BARRICADE'] &&
+             data.gridX is int && data.gridX >= -100 && data.gridX <= 100 &&
+             data.gridZ is int && data.gridZ >= -100 && data.gridZ <= 100 &&
+             data.yaw is number && data.yaw >= -3600 && data.yaw <= 3600 &&
+             data.hp is int && data.hp >= 0 && data.hp <= 1000 &&
+             data.matchMode in ['SOLO', 'MULTIPLAYER'];
+    }
+
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'callsign', 'preferredRole', 'matchesPlayed', 'wins', 'kills', 'trenchesDug', 'barricadesBuilt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'callsign', 'preferredRole', 'matchesPlayed', 'wins', 'kills', 'trenchesDug', 'barricadesBuilt', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['callsign', 'preferredRole', 'matchesPlayed', 'wins', 'kills', 'trenchesDug', 'barricadesBuilt', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    match /matches/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId) && (existing().mode == 'MULTIPLAYER' || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (existing().mode == 'MULTIPLAYER' || request.auth.uid in existing().memberUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       incoming().hostUid == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['hostUid', 'title', 'mode', 'status', 'maxPlayers', 'alliesTickets', 'axisTickets', 'zoneAOwner', 'zoneBOwner', 'zoneCOwner', 'winnerTeam', 'playerCount', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostUid', 'title', 'mode', 'status', 'maxPlayers', 'alliesTickets', 'axisTickets', 'zoneAOwner', 'zoneBOwner', 'zoneCOwner', 'winnerTeam', 'playerCount', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidMatchRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       isValidMatchRoom(incoming()) &&
+                       existing().status != 'FINISHED' &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().mode == existing().mode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (existing().status in ['LOBBY', 'IN_PROGRESS'] &&
+                          existing().mode == 'MULTIPLAYER' &&
+                          existing().playerCount < existing().maxPlayers &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().memberUids.hasAll(existing().memberUids) &&
+                          incoming().playerCount == incoming().memberUids.size() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'playerCount', 'updatedAt'])) ||
+                         (request.auth.uid in existing().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'alliesTickets', 'axisTickets', 'zoneAOwner', 'zoneBOwner', 'zoneCOwner', 'winnerTeam', 'playerCount', 'memberUids', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(matchId) && existing().hostUid == request.auth.uid;
+
+      match /participants/{participantId} {
+        allow get: if isSignedIn() && isValidId(matchId) && isValidId(participantId) && (existing().matchMode == 'MULTIPLAYER' || existing().userId == request.auth.uid);
+        allow list: if isSignedIn() && (existing().matchMode == 'MULTIPLAYER' || existing().userId == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(matchId) &&
+                         isValidId(participantId) &&
+                         participantId == request.auth.uid &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'callsign', 'team', 'role', 'commandRank', 'posX', 'posY', 'posZ', 'yaw', 'pitch', 'hp', 'alive', 'kills', 'matchMode', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'callsign', 'team', 'role', 'commandRank', 'posX', 'posY', 'posZ', 'yaw', 'pitch', 'hp', 'alive', 'kills', 'matchMode', 'updatedAt']) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidParticipant(incoming()) &&
+                         exists(/databases/$(database)/documents/matches/$(matchId));
+
+        allow update: if isSignedIn() &&
+                         isValidId(matchId) &&
+                         isValidId(participantId) &&
+                         participantId == request.auth.uid &&
+                         isValidParticipant(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().matchMode == existing().matchMode &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['callsign', 'team', 'role', 'commandRank', 'posX', 'posY', 'posZ', 'yaw', 'pitch', 'hp', 'alive', 'kills', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(matchId) && isValidId(participantId) && existing().userId == request.auth.uid;
+      }
+
+      match /orders/{orderId} {
+        allow get: if isSignedIn() && isValidId(matchId) && isValidId(orderId) && (existing().matchMode == 'MULTIPLAYER' || existing().userId == request.auth.uid);
+        allow list: if isSignedIn() && (existing().matchMode == 'MULTIPLAYER' || existing().userId == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(matchId) &&
+                         isValidId(orderId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'issuerCallsign', 'team', 'orderType', 'targetZone', 'targetX', 'targetZ', 'matchMode', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'issuerCallsign', 'team', 'orderType', 'targetZone', 'targetX', 'targetZ', 'matchMode', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidOrder(incoming()) &&
+                         exists(/databases/$(database)/documents/matches/$(matchId));
+
+        allow delete: if isSignedIn() && isValidId(matchId) && isValidId(orderId) && existing().userId == request.auth.uid;
+      }
+
+      match /fortifications/{fortId} {
+        allow get: if isSignedIn() && isValidId(matchId) && isValidId(fortId) && (existing().matchMode == 'MULTIPLAYER' || existing().userId == request.auth.uid);
+        allow list: if isSignedIn() && (existing().matchMode == 'MULTIPLAYER' || existing().userId == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(matchId) &&
+                         isValidId(fortId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'team', 'fortType', 'gridX', 'gridZ', 'yaw', 'hp', 'matchMode', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'team', 'fortType', 'gridX', 'gridZ', 'yaw', 'hp', 'matchMode', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidFortification(incoming()) &&
+                         exists(/databases/$(database)/documents/matches/$(matchId));
+
+        allow update: if isSignedIn() &&
+                         isValidId(matchId) &&
+                         isValidId(fortId) &&
+                         isValidFortification(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().team == existing().team &&
+                         incoming().fortType == existing().fortType &&
+                         incoming().gridX == existing().gridX &&
+                         incoming().gridZ == existing().gridZ &&
+                         incoming().matchMode == existing().matchMode &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['hp']);
+
+        allow delete: if isSignedIn() && isValidId(matchId) && isValidId(fortId) && existing().userId == request.auth.uid;
+      }
+    }
+  }
+}

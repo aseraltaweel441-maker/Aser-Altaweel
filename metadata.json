@@ -1,0 +1,6 @@
+{
+  "name": "Frontline 1944",
+  "description": "Low-poly 3D WW2 combined-arms first-person tactical combat game with 10-man squads, trenches, tanks, warships, aircraft, solo vs bots, and up to 10v10 multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

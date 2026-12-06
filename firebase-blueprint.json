@@ -1,0 +1,124 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Commander career profile and lifetime combat statistics",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "callsign": { "type": "string" },
+        "preferredRole": { "type": "string", "enum": ["INFANTRY", "TANK", "NAVY", "AIR"] },
+        "matchesPlayed": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "kills": { "type": "integer" },
+        "trenchesDug": { "type": "integer" },
+        "barricadesBuilt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "callsign", "preferredRole", "matchesPlayed", "wins", "kills", "trenchesDug", "barricadesBuilt", "createdAt", "updatedAt"]
+    },
+    "MatchRoom": {
+      "title": "MatchRoom",
+      "description": "Battle lobby and match state supporting Solo vs Bots and up to 10v10 Multiplayer",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "title": { "type": "string" },
+        "mode": { "type": "string", "enum": ["SOLO", "MULTIPLAYER"] },
+        "status": { "type": "string", "enum": ["LOBBY", "IN_PROGRESS", "FINISHED"] },
+        "maxPlayers": { "type": "integer" },
+        "alliesTickets": { "type": "integer" },
+        "axisTickets": { "type": "integer" },
+        "zoneAOwner": { "type": "string", "enum": ["NEUTRAL", "ALLIES", "AXIS"] },
+        "zoneBOwner": { "type": "string", "enum": ["NEUTRAL", "ALLIES", "AXIS"] },
+        "zoneCOwner": { "type": "string", "enum": ["NEUTRAL", "ALLIES", "AXIS"] },
+        "winnerTeam": { "type": "string", "enum": ["NONE", "ALLIES", "AXIS"] },
+        "playerCount": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "title", "mode", "status", "maxPlayers", "alliesTickets", "axisTickets", "zoneAOwner", "zoneBOwner", "zoneCOwner", "winnerTeam", "playerCount", "memberUids", "createdAt", "updatedAt"]
+    },
+    "MatchParticipant": {
+      "title": "MatchParticipant",
+      "description": "Active player state, branch role, command tier, and 3D transform inside a match",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "callsign": { "type": "string" },
+        "team": { "type": "string", "enum": ["ALLIES", "AXIS"] },
+        "role": { "type": "string", "enum": ["INFANTRY", "TANK", "NAVY", "AIR"] },
+        "commandRank": { "type": "string", "enum": ["FIELD_COMMANDER", "SQUAD_LEADER"] },
+        "posX": { "type": "number" },
+        "posY": { "type": "number" },
+        "posZ": { "type": "number" },
+        "yaw": { "type": "number" },
+        "pitch": { "type": "number" },
+        "hp": { "type": "integer" },
+        "alive": { "type": "boolean" },
+        "kills": { "type": "integer" },
+        "matchMode": { "type": "string", "enum": ["SOLO", "MULTIPLAYER"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "callsign", "team", "role", "commandRank", "posX", "posY", "posZ", "yaw", "pitch", "hp", "alive", "kills", "matchMode", "updatedAt"]
+    },
+    "TacticalOrder": {
+      "title": "TacticalOrder",
+      "description": "Real-time commander order issued to squad bots or allied players",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "issuerCallsign": { "type": "string" },
+        "team": { "type": "string", "enum": ["ALLIES", "AXIS"] },
+        "orderType": { "type": "string", "enum": ["ATTACK_ZONE", "DEFEND_ZONE", "ATTACK_ENEMY_COMMANDER", "DIG_TRENCH", "BUILD_BARRICADE", "FOLLOW_ME", "HOLD_POSITION", "REPAIR_SUPPORT"] },
+        "targetZone": { "type": "string", "enum": ["NONE", "A", "B", "C"] },
+        "targetX": { "type": "number" },
+        "targetZ": { "type": "number" },
+        "matchMode": { "type": "string", "enum": ["SOLO", "MULTIPLAYER"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "issuerCallsign", "team", "orderType", "targetZone", "targetX", "targetZ", "matchMode", "createdAt"]
+    },
+    "Fortification": {
+      "title": "Fortification",
+      "description": "Dug trench or built sandbag barricade synchronized across the 3D battlefield",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "team": { "type": "string", "enum": ["ALLIES", "AXIS"] },
+        "fortType": { "type": "string", "enum": ["TRENCH", "BARRICADE"] },
+        "gridX": { "type": "integer" },
+        "gridZ": { "type": "integer" },
+        "yaw": { "type": "number" },
+        "hp": { "type": "integer" },
+        "matchMode": { "type": "string", "enum": ["SOLO", "MULTIPLAYER"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "team", "fortType", "gridX", "gridZ", "yaw", "hp", "matchMode", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Commander career profile and statistics"
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRoom" },
+      "description": "Solo and 10v10 multiplayer battle rooms"
+    },
+    "/matches/{matchId}/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/MatchParticipant" },
+      "description": "Active players in a battle room"
+    },
+    "/matches/{matchId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/TacticalOrder" },
+      "description": "Tactical commander orders in a match"
+    },
+    "/matches/{matchId}/fortifications/{fortId}": {
+      "schema": { "$ref": "#/entities/Fortification" },
+      "description": "Trenches and barricades carved or built during battle"
+    }
+  }
+}
